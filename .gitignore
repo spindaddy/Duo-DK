@@ -1,0 +1,17 @@
+# Local / build artifacts
+roms/*.zip
+roms/*.ZIP
+roms/patched/
+roms/original/
+build/
+snap/
+__pycache__/
+**/__pycache__/
+.DS_Store
+WINDOW
+WINDOW.txt
+
+# MAME runtime (if run from extras)
+extras/mame-coop/session/*.dat
+extras/mame-coop/session/*.csv
+extras/mame-coop/config/**/default.cfg

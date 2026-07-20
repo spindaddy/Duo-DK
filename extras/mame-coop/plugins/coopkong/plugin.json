@@ -1,0 +1,10 @@
+{
+"plugin": {
+"name": "coopkong",
+"description": "Duo DK / DK Bros: 2 Player Co-Op Donkey Kong",
+"version": "1.0-duodk",
+"author": "Jon Wilson (10yard); Duo DK macOS port",
+"type": "plugin",
+"start": "false"
+}
+}

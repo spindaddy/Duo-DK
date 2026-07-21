@@ -383,35 +383,12 @@ def apply_hooks(prog: bytearray, syms: dict[str, int]) -> None:
         ),
     )
 
-    # Title end: show 1UP+2UP + scores
-    screen_hud = syms.get("duo_screen_hud")
-    if screen_hud is None:
-        # Inline: JP draw_ups — scores already on attract/play; title gets labels
-        patch_bytes(prog, 0x082C, bytes([0xC3, draw_ups & 0xFF, draw_ups >> 8]))
-    else:
-        patch_bytes(prog, 0x082C, bytes([0xC3, screen_hud & 0xFF, screen_hud >> 8]))
+    # Title end: same HUD as insert-coin (1UP+2UP + P1/P2/TEAM scores)
+    patch_bytes(prog, 0x082C, bytes([0xC3, 0x98, 0x07]))
 
-    # Press-start: after clear, draw UPs then clear NoCredits (was xor a; ld (NoCredits),a)
-    # CALL draw_ups; XOR A; LD (NoCredits),A — 7 bytes at $08BD overwriting 4+3
-    patch_bytes(
-        prog,
-        0x08BD,
-        bytes(
-            [
-                0xCD, draw_ups & 0xFF, draw_ups >> 8,  # call duo_draw_1up2up
-                0xAF,  # xor a
-                0x32, 0x07, 0x60,  # ld (NoCredits),a
-            ]
-        ),
-    )
-    # Shift: original ld de,#030C / call #309F must still run. We took 7 bytes
-    # from a 4-byte xor/ld — next bytes were 11 0C 03 CD 9F 30. After our 7:
-    # need ld de / call at 08C4. Write them explicitly.
-    patch_bytes(
-        prog,
-        0x08C4,
-        bytes([0x11, 0x0C, 0x03, 0xCD, 0x9F, 0x30]),
-    )
+    # Press-start: clear then HUD (stock xor/NoCredits path unchanged)
+    ps_clear = syms["duo_ps_clear"]
+    patch_bytes(prog, 0x08BA, bytes([0xCD, ps_clear & 0xFF, ps_clear >> 8]))
 
     # --- Title / attract / coin-up (exact lengths, ROM charset) ---
     # Full girder logo at $3D08: DONKEY KONG → DUO KONG (stock $B0 tile).

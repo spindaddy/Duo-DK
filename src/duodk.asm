@@ -29,7 +29,6 @@ HAM_OWNER       equ     $626C           ; who earns hammer smash (latched at hit
 HAM_SLOT0       equ     $626D           ; PlayerTurnA when hammer 0 grabbed
 HAM_SLOT1       equ     $626E           ; PlayerTurnA when hammer 1 grabbed
 
-NoCredits       equ     $6007
 P2_SPRITE       equ     $6A70
 IN0             equ     $7C00
 IN1             equ     $7C80
@@ -449,6 +448,11 @@ duo_eol_rivets:
         or      a
         ret     nz
         jp      duo_eol_go
+
+; Press-start clear + HUD (1UP/2UP + scores via attract tail at #0798)
+duo_ps_clear:
+        call    $0874
+        jp      $0798
 
 ; ---------- unused TM stub — P2 elev + conveyor ride ----------
         org     $3F24

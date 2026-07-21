@@ -1,14 +1,16 @@
 ; Duo DK — simultaneous co-op
-; Cave1 $1486–$1615  Cave2 $3F30–$3FA0  Cave3 $3FC8–$4000
-; Cave4 $21D1–$2207 (former attract demo input)
+; Cave reclaim (stock HS name entry restored at $1486–$1614):
+;   $09D6–$0A36  unused 2P start modes 2–4
+;   $0BDA–$0C90  how-high intro (mode 8 → $0C91)
+;   $1344–$1395  unused 2P GO (mode $0F) + former mode-$10 slot
+;   $1396–$13C9  spawn + mode $10 bridge (always → mode $14)
+; Cave2 $3F38–$3FA0  elev/conveyor $3F24–$3F37  $3FBA–$3FBF cyan  Cave3 $3FC8–$4000  Cave4 $21D1–$2207
 ;
-; Bak RAM is outside the high-score table ($6100–$61A9) and HS scratch.
+; Bak RAM is outside the high-score table ($6100–$61A9) and HS scratch
+; ($61AA–$61CA). Stock percolate uses $61CA as temp — keep clear.
+; Elev ride flag is $6223 (stock used #6398; patched — swapped with mario block).
 
-        org     $1486
-
-; Persistent P2 mario block (survives level clear; past HS scratch $61C9)
-P2_STATE        equ     $61CA
-; Per-frame P1 save + flags (unused hole before object RAM $6280)
+P2_STATE        equ     $61D0
 P1_BAK          equ     $6231
 P2_SPR_BAK      equ     $6258
 P1_SPR_BAK      equ     $625C
@@ -21,8 +23,13 @@ P2_DEATH        equ     $6266
 P2_DTH_CNT      equ     $6267
 P2_RIVET_IND    equ     $6268
 P1_RIV_BAK      equ     $6269
-SCR_BAK         equ     $626A
+SCR_BAK         equ     $626A           ; parked #6340 during P2 pass
+SCR_OWNER       equ     $626B           ; who earns jump/prize/rivet/bonus
+HAM_OWNER       equ     $626C           ; who earns hammer smash (latched at hit)
+HAM_SLOT0       equ     $626D           ; PlayerTurnA when hammer 0 grabbed
+HAM_SLOT1       equ     $626E           ; PlayerTurnA when hammer 1 grabbed
 
+NoCredits       equ     $6007
 P2_SPRITE       equ     $6A70
 IN0             equ     $7C00
 IN1             equ     $7C80
@@ -35,61 +42,29 @@ MarioAlive      equ     $6200
 MarioSprite     equ     $694C
 RivetColInd     equ     $6291
 Lives           equ     $6228
-
+P2NumLives      equ     $6048
 STATE_LEN       equ     $27
 
-duo_init:
-        ld      de,$0601
-        call    $309F
-        xor     a
-        ld      (PlayerTurnA),a
-        ld      (P2_PRIMARY),a
-        ld      (P2_DEATH),a
-        jp      duo_spawn_p2
+; ---------- unused play-table padding (stock zeros) ----------
+; Must set WaitTimerMSB=$A0 like how-high epilogue before mode $0A,
+; or level-draw ($0C91) can hang.
+        org     $0732
+duo_skip_howhigh:
+        ld      hl,$6009
+        ld      (hl),$A0
+        inc     l
+        ld      (hl),$0A
+        ret
 
-duo_frame:
-        ld      a,(GameMode2)
-        cp      $0C
-        jp      nz,duo_back
+; Attract jump-table padding — wait then INC GameMode2 (HS dwell).
+; Use RST18 (MSB/frame), not RST20 (LSB×MSB) — else $A0 lasts minutes.
+        org     $0758
+duo_attract_wait:
+        rst     $18
+        jp      $07C6
 
-        ld      a,(P2_DEATH)
-        or      a
-        call    nz,duo_p2_spin
-
-        ld      a,(P2_PRIMARY)
-        or      a
-        jr      z,duo_not_prim
-        ld      (PlayerTurnA),a
-        ld      a,$0D
-        ld      (MarioSprite+2),a
-        jr      duo_check_dead
-duo_not_prim:
-        ld      a,(P2_INIT)
-        or      a
-        call    z,duo_spawn_p2
-
-duo_check_dead:
-        ld      a,(MarioAlive)
-        or      a
-        jr      nz,duo_p1_alive
-
-        ld      a,(P2_PRIMARY)
-        or      a
-        jr      nz,duo_surv_die
-        ld      a,(P2_STATE)
-        or      a
-        jr      nz,duo_do_promote
-        call    duo_both_dead
-        jp      duo_back
-duo_do_promote:
-        call    duo_promote
-        jp      duo_back
-
-duo_surv_die:
-        call    duo_both_dead
-        xor     a
-        ld      (P2_SPRITE),a
-        jp      duo_back
+; ---------- how-high reclaim: P2 pass (JR targets stay local) ----------
+        org     $0BDA
 
 duo_p1_alive:
         ld      a,(P2_PRIMARY)
@@ -113,7 +88,7 @@ duo_p1_alive:
 
         ld      hl,P2_STATE
         ld      de,Mario
-        ld      bc,STATE_LEN
+        ld      c,STATE_LEN
         ldir
         ld      hl,P2_SPR_BAK
         ld      de,MarioSprite
@@ -126,19 +101,18 @@ duo_p1_alive:
         ld      (PlayerTurnA),a
         call    duo_read_in1
         call    duo_p2_move
+        call    $2ED4                   ; expire hammer / restore jump
         call    duo_rivets
         call    $19DA
         call    $1DBD
         ld      hl,$6340
-        xor     a
-        cp      (hl)
-        jr      nz,duo_keep_sc
-        ld      a,(SCR_BAK)
-        ld      (hl),a
+        ld      a,(hl)
+        or      a
+        call    z,duo_unpark            ; restore P1 pending + SCR_OWNER
 duo_keep_sc:
         call    $2808
         xor     a
-        ld      (PlayerTurnA),a
+        ld      (PlayerTurnA),a         ; always P1 after P2 pass
         ld      (P2_DIED),a
         ld      hl,(IN_BAK)
         ld      (InputState),hl
@@ -146,7 +120,7 @@ duo_keep_sc:
         ld      a,(MarioAlive)
         or      a
         jr      nz,duo_p2_ok
-        ld      a,$01
+        inc     a
         ld      (P2_DIED),a
 duo_p2_ok:
         ld      hl,Mario
@@ -157,13 +131,11 @@ duo_p2_ok:
         ld      de,P2_SPR_BAK
         ld      c,$04
         ldir
-        ld      a,$0D
-        ld      (P2_SPR_BAK+2),a
         call    duo_paint_p2
 
         ld      hl,P1_BAK
         ld      de,Mario
-        ld      bc,STATE_LEN
+        ld      c,STATE_LEN
         ldir
         ld      hl,P1_SPR_BAK
         ld      de,MarioSprite
@@ -172,13 +144,75 @@ duo_p2_ok:
 
         ld      a,(P2_DIED)
         or      a
-        jr      z,duo_back
+        jp      duo_p2_finish
+
+; ---------- unused 2P start modes 2–4 ----------
+        org     $09D6
+
+duo_frame:
+        ld      a,(GameMode2)
+        cp      $0C
+        jp      nz,duo_back
+
+        ld      a,(P2_DEATH)
+        or      a
+        call    nz,duo_p2_spin
+
+        ld      a,(P2_PRIMARY)
+        or      a
+        jr      z,duo_not_prim
+        ld      (PlayerTurnA),a
+        call    duo_cyan_mario
+        jr      duo_check_dead
+duo_not_prim:
+        ld      a,(P2_INIT)
+        or      a
+        call    z,duo_spawn_p2
+
+duo_check_dead:
+        ld      a,(MarioAlive)
+        or      a
+        jp      nz,duo_p1_alive
+
+        ld      a,(P2_PRIMARY)
+        or      a
+        jr      nz,duo_surv_die
+        ld      a,(P2_STATE)
+        or      a
+        jr      nz,duo_do_promote
+        call    duo_both_dead
+        jr      duo_back
+duo_do_promote:
+        call    duo_promote
+        jr      duo_back
+
+duo_surv_die:
+        call    duo_both_dead
+        xor     a
+        ld      (P2_SPRITE),a
+duo_back:
+        jp      $19C5
+
+duo_init:
+        ld      de,$0601
+        call    $309F
+        xor     a
+        ld      (PlayerTurnA),a
+        ld      (SCR_OWNER),a
+        ld      (P2_PRIMARY),a
+        ld      (P2_DEATH),a
+        jp      duo_spawn_p2
+
+; ---------- unused 2P GO handoff ($0F) ----------
+        org     $1344
+
+; A = P2_DIED, flags from OR A
+duo_p2_finish:
+        jp      z,duo_back
         ld      a,$03
         ld      ($6088),a
         call    duo_p2_start_death
-
-duo_back:
-        jp      $19C5
+        jp      duo_back
 
 duo_read_in1:
         ld      a,(IN1)
@@ -201,6 +235,13 @@ duo_read_in1:
         ret
 
 duo_paint_p2:
+        ; P2 sprite color $09 (stock bank). One attribute picks all
+        ; four pens — cannot recolor overalls alone without PROM edits.
+        ld      a,$09
+        ld      (P2_SPR_BAK+2),a
+        ld      (P2_STATE+8),a
+duo_paint_raw:
+        ; Death/halo/spin: keep bak color (P1 corpse stays red).
         ld      hl,P2_SPR_BAK
         ld      de,P2_SPRITE
         ld      c,$04
@@ -208,6 +249,12 @@ duo_paint_p2:
         ret
 
 duo_in_primary:
+        ; Only remap to IN1 during active play. After GO / name entry,
+        ; P2_PRIMARY may still be set; IN1 bit6 soft-resets the game.
+        ld      a,(GameMode2)
+        cp      $0C
+        ld      a,(IN0)
+        ret     nz
         ld      a,(P2_PRIMARY)
         dec     a
         ld      a,(IN0)
@@ -215,14 +262,16 @@ duo_in_primary:
         ld      a,(IN1)
         ret
 
+; ---------- unused 2P GO modes $11–$13 ----------
+; Former mode-$10 slot ($138F–$1395) absorbed into GO1 for paint color lock.
+        org     $1396
+
 duo_spawn_p2:
         ld      hl,Mario
         ld      de,P2_STATE
         ld      bc,STATE_LEN
         ldir
-        ld      a,(P2_STATE+3)
-        add     a,$18
-        ld      (P2_STATE+3),a
+        ; Same start tile as P1 (no X offset — elevators kill a shifted spawn).
         ld      a,$01
         ld      (P2_STATE),a
         ld      (P2_INIT),a
@@ -230,21 +279,199 @@ duo_spawn_p2:
         ld      de,P2_SPR_BAK
         ld      c,$04
         ldir
-        ld      a,(P2_STATE+3)
-        ld      (P2_SPR_BAK),a
-        ld      a,$0D
-        ld      (P2_SPR_BAK+2),a
         jr      duo_paint_p2
+
+; Mode $10: always → mode $14 (team HS check). Jump table patched to here.
+duo_mode10:
+        rst     $18
+        ld      a,$14
+        ld      (GameMode2),a
+        ret
+
+; A = SCR_OWNER. Face Pauline, hide P2, enter mode $16.
+duo_eol_own:
+        jp      duo_eol_own_ex
+duo_eol_go:
+        xor     a
+        ld      (P2_SPRITE),a
+        ld      a,$16
+        ld      (GameMode2),a
+        pop     hl
+        ret
+
+; ---------- dead attract coin digits — 1UP + 2UP ----------
+        org     $07A4
+duo_draw_1up2up:
+        ld      hl,$7740
+        ld      a,$01
+        call    duo_plot_up
+        ld      hl,$74E0
+        ld      a,$02
+duo_plot_up:
+        ld      (hl),a
+        ld      a,l
+        sub     $20
+        ld      l,a
+        ld      (hl),$25
+        ld      a,l
+        sub     $20
+        ld      l,a
+        ld      (hl),$20
+        ret
+
+; ---------- former 1UP body — stage P2 sprite into cutscene ----------
+        org     $0A56
+duo_eol_p2_win:
+        ld      hl,P2_SPR_BAK
+        ld      de,MarioSprite
+        call    duo_copy4
+        jp      duo_eol_p2_a
+
+; ---------- how-high tail — 4-byte copy ----------
+        org     $0C8A
+duo_copy4:
+        ld      bc,$0004
+        ldir
+        ret
+
+; ---------- cave8 free — face Pauline ----------
+        org     $3704
+duo_eol_p2_a:
+        ld      a,$01
+duo_eol_own_ex:
+        ld      (SCR_OWNER),a
+        ld      a,(MarioSprite)
+        cpl
+        and     $80
+        ld      (MarioSprite+1),a
+        jp      duo_eol_go
+
+; ---------- full DUO KONG logo $3D08–$3D6B; stock init table $3D9C ----------
+; Title helpers fit $3D6C–$3D9B only (48 bytes).
+        org     $3D6C
+
+duo_team_draw:
+        ld      hl,$60BB
+        db      $DD,$21,$61,$76
+        ld      de,$FFE0
+        ld      b,$04
+        jp      $058B
+
+duo_arm_score:
+        ld      ($6340),a
+        push    af
+        ld      a,(PlayerTurnA)
+        ld      (SCR_OWNER),a
+        pop     af
+        ret
+
+duo_unpark:
+        ld      a,(SCR_BAK)
+        ld      (hl),a
+        or      a
+        ret     z
+        xor     a
+        ld      (SCR_OWNER),a
+        ret
+
+duo_eol_y:
+        bit     7,b
+        jr      nz,duo_eol_ge
+        cp      $51
+        ret
+duo_eol_ge:
+        cp      $31
+        ret
+
+; ---------- how-high / button msgs (skipped) — score + hammer ----------
+        org     $36CC
 
 duo_score_now:
         push    bc
+        ld      a,($6342)
+        rrca
+        jr      c,duo_score_go
+        and     $03
+        jr      z,duo_score_go
+        ld      a,(HAM_OWNER)
+        ld      (SCR_OWNER),a
+duo_score_go:
         ld      a,e
         call    $051C
         pop     bc
         ret
 
-; ---------- cave 2 ----------
-        org     $3F30
+; Tag owner at grab. Use PlayerTurnA|P2_PRIMARY so solo-P2 still
+; credits P2 even if PlayerTurnA was left at 0. Hit must NOT use B —
+; #286F clobbers B before $2840, so bit0,B picked the wrong slot.
+duo_ham_grab0:
+        db      $DD,$36,$01,$01
+        ld      hl,HAM_SLOT0
+        jr      duo_ham_tag
+duo_ham_grab1:
+        db      $DD,$36,$11,$01
+        ld      hl,HAM_SLOT1
+duo_ham_tag:
+        ld      a,(P2_PRIMARY)
+        ld      b,a
+        ld      a,(PlayerTurnA)
+        or      b
+        ld      (hl),a
+        ld      (HAM_OWNER),a
+        ret
+duo_ham_hit:
+        ld      ($6350),a
+        ret
+
+; ---------- end-of-level (≤$1E8B) ----------
+        org     $1E57
+duo_eol:
+        ld      a,($6227)
+        bit     2,a
+        jr      nz,duo_eol_rivets
+        rrca
+        ld      b,a
+        ld      a,($6205)
+        call    duo_eol_y
+        jr      nc,duo_eol_try_p2
+        ld      a,(P2_PRIMARY)
+        jp      duo_eol_own
+duo_eol_try_p2:
+        ld      a,(P2_PRIMARY)
+        or      a
+        ret     nz
+        ld      a,(P2_STATE+5)
+        call    duo_eol_y
+        ret     nc
+        jp      duo_eol_p2_win
+duo_eol_rivets:
+        ld      a,($6290)
+        or      a
+        ret     nz
+        jp      duo_eol_go
+
+; ---------- unused TM stub — P2 elev + conveyor ride ----------
+        org     $3F24
+duo_p2_move_tail:
+        call    $1F46
+        ld      a,($6227)
+        cp      $03
+        jr      nz,duo_p2_conv
+        ld      a,(FrameCounter)
+        rrca
+        call    nc,$2745
+duo_p2_conv:
+        jp      $2AD3
+
+; ---------- unused NOPs after pie-factory ladder patch ----------
+        org     $3FBA
+duo_cyan_mario:
+        ld      a,$09
+        ld      (Mario+8),a
+        ret
+
+; ---------- cave 2 (after elev/conveyor tail) ----------
+        org     $3F38
 
 duo_promote:
         call    duo_lose_life
@@ -256,9 +483,8 @@ duo_promote:
         ld      de,Mario
         ld      bc,STATE_LEN
         ldir
+        call    duo_cyan_mario
         call    $1DA6
-        ld      a,$0D
-        ld      (MarioSprite+2),a
         ld      a,$01
         ld      (P2_PRIMARY),a
         ld      a,$03
@@ -279,38 +505,38 @@ duo_p2_corpse_anim:
         ld      (hl),$0D
         xor     a
         ld      (P2_STATE),a
-        jp      duo_paint_p2
+        jp      duo_paint_raw
 
-; Stock $12CB halo (F4 + rotate)
 duo_set_halo:
         ld      hl,P2_SPR_BAK+1
         ld      a,$F4
         rl      (hl)
         rra
         ld      (hl),a
-        jp      duo_paint_p2
+        jp      duo_paint_raw
 
 duo_rivets:
-        ld      a,(RivetColInd)
-        ld      (P1_RIV_BAK),a
-        ld      a,(P2_RIVET_IND)
-        ld      (RivetColInd),a
+        ld      de,P2_RIVET_IND
+        ld      hl,RivetColInd
+        ld      a,(hl)
+        push    af
+        ld      a,(de)
+        ld      (hl),a
         call    $1A33
-        ld      a,(RivetColInd)
-        ld      (P2_RIVET_IND),a
-        ld      a,(P1_RIV_BAK)
-        ld      (RivetColInd),a
+        ld      hl,RivetColInd
+        ld      a,(hl)
+        ld      (de),a
+        pop     af
+        ld      (hl),a
         ret
 
 ; ---------- cave 3 ----------
         org     $3FC8
 
-; Redraw extra-life icons (task 6, param 1 = lives-1 like stock)
 duo_lives_draw:
         ld      de,$0601
         jp      $309F
 
-; Spin → F4 halo hold → vanish (full anim, including flicker)
 duo_p2_spin:
         ld      a,(FrameCounter)
         and     $07
@@ -339,12 +565,11 @@ duo_spin_anim:
         ld      a,(hl)
         xor     $01
         ld      (hl),a
-        jp      duo_paint_p2
+        jp      duo_paint_raw
 
-; ---------- cave 4: attract demo reclaimed ----------
+; ---------- cave 4 ----------
         org     $21D1
 
-; Last player(s) dead: burn an extra if any, else force 0 → stock game over
 duo_both_dead:
         ld      a,(Lives)
         cp      $02
@@ -361,7 +586,6 @@ duo_park_score:
         ld      (hl),$00
         ret
 
-; Burn one extra life (lives >= 2). At 0 extras, leave counter alone.
 duo_lose_life:
         ld      hl,Lives
         ld      a,(hl)
@@ -376,4 +600,4 @@ duo_p2_move:
         call    duo_park_score
         call    $1AC3
         call    $2A85
-        jp      $1F46
+        jp      duo_p2_move_tail

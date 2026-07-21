@@ -29,14 +29,14 @@ mame dkong -rompath build/roms -window
 
 **One credit, any start** — both players are always in; there is no alternating 2P mode. Map MAME P1 and P2 sticks + jump.
 
-Attract copy shows **DUO DK** / **ANY START BUTTON** / **HOW HIGH CAN TWO GET**.
+Attract shows stock title; mid-screen score label is **TEAM SCORE**.
 
 ## What’s in Phase 1
 
 - Second Jumpman (cyan sprite at `$6A70`)
 - Full stock movement/jump/climb for P2 via state-swap + IN1
-- Hostile collision for both; either death ends the life (shared)
-- High-score name entry skipped (ROM reused as code cave)
+- Hostile collision for both; shared lives (start 7)
+- Combined **TEAM SCORE**; stock NAME REGISTRATION for one shared name if the team total makes the table
 - 1-credit / either start convenience patches
 
 See [docs/MEMORY.md](docs/MEMORY.md) for hooks and RAM.

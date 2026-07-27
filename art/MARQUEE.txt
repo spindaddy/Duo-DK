@@ -1,0 +1,6 @@
+Duo Kong arcade marquee
+Physical size: 22.10" × 6.19" (Nintendo DK upright dedicated size ≈22.10" × 6.20"; source aspect preserved)
+Print pixels: 6630 × 1858 @ 300 DPI
+Native edit: 1024 × 287 px (also saved as Duo-Kong-marquee-native.png)
+Source: original Donkey Kong marquee. DONKEY→DUO (D + starred O from original letter sprites; U drawn in Pillow to match blue/white/black + italic slant). DONKEY removed via letter-pixel mask into white band. Pauline restored from original before DUO paste. KONG/Nintendo/copyright/characters/stripes preserved (KONG letter pixels byte-identical).
+Note: 26"×8" generic blanks are NOT the original DK dedicated marquee size.

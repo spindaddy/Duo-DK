@@ -1,10 +1,14 @@
 ; Duo DK — simultaneous co-op
 ; Cave reclaim (stock HS name entry restored at $1486–$1614):
 ;   $09D6–$0A36  unused 2P start modes 2–4
-;   $0BDA–$0C90  how-high intro (mode 8 → $0C91)
+;   $0BDA–$0C90  how-high intro (mode 8 → $0732 skip)
 ;   $1344–$1395  unused 2P GO (mode $0F) + former mode-$10 slot
 ;   $1396–$13C9  spawn + mode $10 bridge (always → mode $14)
-; Cave2 $3F38–$3FA0  elev/conveyor $3F24–$3F37  $3FBA–$3FBF cyan  Cave3 $3FC8–$4000  Cave4 $21D1–$2207
+;   $1E57–$1E8B  end-of-level (Y finish + rivet SCR_OWNER)
+;   $3715–$371B  duo_climb_lim (ex-"PUSH" message; task NOP'd)
+;   $0752–$075B  mode-$0D P2 spin tick (attract table modes 5–7)
+;   $21D1–$2207  lose-life / go / lose-promo / P2 move / attract dwell
+; Cave2 $3F38–$3FA0  elev/conveyor $3F24–$3F37  $3FBA–$3FBF cyan  Cave3 $3FC8–$4000
 ;
 ; Bak RAM is outside the high-score table ($6100–$61A9) and HS scratch
 ; ($61AA–$61CA). Stock percolate uses $61CA as temp — keep clear.
@@ -45,8 +49,8 @@ P2NumLives      equ     $6048
 STATE_LEN       equ     $27
 
 ; ---------- unused play-table padding (stock zeros) ----------
-; Must set WaitTimerMSB=$A0 like how-high epilogue before mode $0A,
-; or level-draw ($0C91) can hang.
+; Skip how-high SCREEN only (no music). Must set WaitTimerMSB=$A0
+; before mode $0A or level-draw ($0C91) can hang.
         org     $0732
 duo_skip_howhigh:
         ld      hl,$6009
@@ -55,12 +59,28 @@ duo_skip_howhigh:
         ld      (hl),$0A
         ret
 
-; Attract jump-table padding — wait then INC GameMode2 (HS dwell).
-; Use RST18 (MSB/frame), not RST20 (LSB×MSB) — else $A0 lasts minutes.
-        org     $0758
-duo_attract_wait:
-        rst     $18
-        jp      $07C6
+; Attract jump-table modes 5–7 unused (cycle is 0–4 only).
+; Reclaim for mode-$0D: keep P2 corpse spinning while Mario does #127C.
+        org     $0752
+duo_death_tick:
+        ld      a,(P2_DEATH)
+        or      a
+        call    nz,duo_p2_spin
+        jp      $127C
+
+; After level-draw checksum (#2441): one-shot how-high arm.
+; Level draw already wrote stage BGM into $6089; stock $608B=$03 is burned
+; by NMIs before the sound CPU latches $02, then BGM replaces it (silence).
+; Arm once here with $608B=$80 — long enough to start the tune during the
+; mode-$0B dwell, short enough that $6089 BGM resumes before a restart.
+; Do NOT re-arm every frame (that caused triple play). Mode $0B stays #123C.
+; Free hole after PRESS START ($3CF0–$3CFD); logo starts $3D08.
+        org     $3CFE
+duo_hh_arm:
+        call    $2441
+        ld      hl,$8002
+        ld      ($608A),hl
+        ret
 
 ; ---------- how-high reclaim: P2 pass (JR targets stay local) ----------
         org     $0BDA
@@ -179,14 +199,14 @@ duo_check_dead:
         ld      a,(P2_STATE)
         or      a
         jr      nz,duo_do_promote
-        call    duo_both_dead
+        call    duo_lose_life
         jr      duo_back
 duo_do_promote:
         call    duo_promote
         jr      duo_back
 
 duo_surv_die:
-        call    duo_both_dead
+        call    duo_lose_life
         xor     a
         ld      (P2_SPRITE),a
 duo_back:
@@ -298,8 +318,9 @@ duo_eol_go:
         pop     hl
         ret
 
-; ---------- dead attract coin digits — 1UP + 2UP ----------
-        org     $07A4
+; ---------- dead attract coin digits — 1UP + 2UP + press-start HUD ----------
+; Starts at $07A3 (stock coin-digit tail). Fits draw + duo_ps_clear exactly to $07C3.
+        org     $07A3
 duo_draw_1up2up:
         ld      hl,$7740
         ld      a,$01
@@ -312,11 +333,15 @@ duo_plot_up:
         sub     $20
         ld      l,a
         ld      (hl),$25
-        ld      a,l
-        sub     $20
+        sub     $20              ; A still holds L after ld (hl),n
         ld      l,a
         ld      (hl),$20
         ret
+
+; Press-start: clear then HUD (tail-call so $0798 RET returns to $08BD)
+duo_ps_clear:
+        call    $0874
+        jp      $0798
 
 ; ---------- former 1UP body — stage P2 sprite into cutscene ----------
         org     $0A56
@@ -344,6 +369,15 @@ duo_eol_own_ex:
         and     $80
         ld      (MarioSprite+1),a
         jp      duo_eol_go
+
+; Pie-factory climb-limit tail (called from #1D76). Reclaims unused
+; "PUSH" message at $3715 (task #030C NOP'd at $08C1).
+        org     $3715
+duo_climb_lim:
+        sub     $13
+        ld      hl,$6205
+        cp      (hl)
+        ret
 
 ; ---------- full DUO KONG logo $3D08–$3D6B; stock init table $3D9C ----------
 ; Title helpers fit $3D6C–$3D9B only (48 bytes).
@@ -422,7 +456,11 @@ duo_ham_hit:
         ld      ($6350),a
         ret
 
-; ---------- end-of-level (≤$1E8B) ----------
+; ---------- end-of-level ($1E57–$1E8B; climb lim moved off) ----------
+; Non-rivet: living P2 Y first (last-frame), then Mario. Rivets: finisher is
+; who cleared the last rivet — latched in SCR_OWNER by duo_arm_score at #1AAC.
+; EOL runs on the P1 pass ($19B9) before P2 ($19C2), so when P2 took the last
+; rivet, SCR_OWNER stays 1 into the next frame's check; stage P2_SPR_BAK.
         org     $1E57
 duo_eol:
         ld      a,($6227)
@@ -430,29 +468,27 @@ duo_eol:
         jr      nz,duo_eol_rivets
         rrca
         ld      b,a
-        ld      a,($6205)
-        call    duo_eol_y
-        jr      nc,duo_eol_try_p2
-        ld      a,(P2_PRIMARY)
-        jp      duo_eol_own
-duo_eol_try_p2:
-        ld      a,(P2_PRIMARY)
+        ld      a,(P2_STATE)
         or      a
-        ret     nz
+        jr      z,duo_eol_mario
         ld      a,(P2_STATE+5)
         call    duo_eol_y
+        jp      c,duo_eol_p2_win
+duo_eol_mario:
+        ld      a,($6205)
+        call    duo_eol_y
         ret     nc
-        jp      duo_eol_p2_win
+        jr      duo_eol_as_pri
 duo_eol_rivets:
         ld      a,($6290)
         or      a
         ret     nz
-        jp      duo_eol_go
-
-; Press-start clear + HUD (1UP/2UP + scores via attract tail at #0798)
-duo_ps_clear:
-        call    $0874
-        jp      $0798
+        ld      a,(SCR_OWNER)
+        or      a
+        jp      nz,duo_eol_p2_win
+duo_eol_as_pri:
+        ld      a,(P2_PRIMARY)
+        jp      duo_eol_own
 
 ; ---------- unused TM stub — P2 elev + conveyor ride ----------
         org     $3F24
@@ -478,7 +514,7 @@ duo_cyan_mario:
         org     $3F38
 
 duo_promote:
-        call    duo_lose_life
+        call    duo_lose_promo          ; last life: skip swap, start P2 corpse
         ld      hl,MarioSprite
         ld      de,P2_SPR_BAK
         ld      bc,$0004
@@ -496,7 +532,7 @@ duo_promote:
         jr      duo_p2_corpse_anim
 
 duo_p2_start_death:
-        call    duo_lose_life
+        call    duo_lose_life           ; last life: also zeros MarioAlive → both die
 duo_p2_corpse_anim:
         ld      hl,P2_SPR_BAK+1
         ld      a,$F0
@@ -574,15 +610,9 @@ duo_spin_anim:
 ; ---------- cave 4 ----------
         org     $21D1
 
-duo_both_dead:
-        ld      a,(Lives)
-        cp      $02
-        jp      nc,duo_lose_life
-        xor     a
-        ld      (Lives),a
-        ld      ($6040),a
-        ret
-
+; Shared lives: DEC; on 0 force MarioAlive clear so #19C5 → mode $0D → #12F2 GO.
+; Last life from promote: abort swap, still start P2 corpse (both animate).
+; Mode $0D ticks P2 spin via duo_death_tick ($0752).
 duo_park_score:
         ld      hl,$6340
         ld      a,(hl)
@@ -592,16 +622,32 @@ duo_park_score:
 
 duo_lose_life:
         ld      hl,Lives
-        ld      a,(hl)
-        cp      $02
-        ret     c
         dec     (hl)
-        ld      a,(hl)
-        ld      ($6040),a
+        jr      z,duo_go
         jp      duo_lives_draw
+
+; Last life: Lives already 0 from DEC; force Mario dead for mode $0D.
+duo_go:
+        xor     a
+        ld      (MarioAlive),a
+        ret
+
+; Promote only: on last life POP body, start P2 corpse, RET to grandparent.
+duo_lose_promo:
+        call    duo_lose_life
+        ld      a,(Lives)
+        or      a
+        ret     nz
+        pop     hl
+        jp      duo_p2_corpse_anim
 
 duo_p2_move:
         call    duo_park_score
         call    $1AC3
         call    $2A85
         jp      duo_p2_move_tail
+
+; Attract HS dwell (was $0758; room taken by duo_death_tick).
+duo_attract_wait:
+        rst     $18
+        jp      $07C6

@@ -19,7 +19,9 @@ python3 tools/build.py
 mame dkong -rompath build/roms -window
 ```
 
-4. Burn the four bins in `build/duodk/` — see [docs/BURN.md](docs/BURN.md).
+4. Burn:
+   - Stock PCB: four bins in `build/duodk/` — see [docs/BURN.md](docs/BURN.md).
+   - Braze HS kit: `build/DuoDK-braze.zip` → `braze-27256/dk_12_duodk.bin` (keep the kit).
 
 ## Controls
 
@@ -50,8 +52,9 @@ See [docs/MEMORY.md](docs/MEMORY.md) for hooks and RAM.
 | `tools/z80asm.py` | Minimal Z80 assembler |
 | `vendor/dkdasm/` | Reference disassembly |
 | `build/duodk/` | Burnable `c_5*t_g.bin` |
+| `build/DuoDK-braze.zip` | Braze 27256 drop-in + 2532 fallback |
 | `extras/mame-coop/` | Old dual-MAME experiment (not for PCB) |
 
 ## Legal
 
-Nintendo owns Donkey Kong. This repo ships **patches and tools only**. You must supply ROMs you are entitled to use.
+Nintendo owns Donkey Kong. This repo ships **patches and tools only**. You must supply ROMs you are entitled to use. The Braze 27256 drop-in is built at compile time from Braze Technologies’ public kit-owner `dk_12.bin` plus Duo deltas (for owners of a Braze DK HS kit).

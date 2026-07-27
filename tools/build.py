@@ -4,21 +4,36 @@ Duo DK PCB build
   1) Verify original dkong program CRC (round-trip identity)
   2) Assemble src/duodk.asm into reclaimed ROM caves
   3) Apply hooks + co-op convenience patches (stock HS name entry kept)
-  4) Emit 4x 2532 images, MAME zip, and IPS
+  4) Emit 4x 2532 images, MAME zip, IPS, arcade package, MiSTer MRA/zip,
+     and Braze pack (27256 drop-in + 4x2532 fallback)
 """
 
 from __future__ import annotations
 
+import binascii
 import hashlib
+import io
+import re
 import shutil
 import struct
 import sys
+import urllib.error
+import urllib.request
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from z80asm import AsmError, assemble  # noqa: E402
+
+# Official Braze DK HS kit EPROM (27256) — hosted for kit owners; CRC matches MAME dkonghs.
+BRAZE_DK12_URL = "https://www.brasington.org/arcade/download/dk_12.bin"
+BRAZE_DK12_CRC32 = 0x2DD82C1D
+BRAZE_DK12_SHA1 = "d5e28962a784b1f9169d248f0f416748ab7b5315"
+
+# MAME braze_decrypt_rom bit order (dkong.cpp): PCB data/address line swap, not a cipher.
+_BRAZE_DATA_BITS = (1, 4, 5, 7, 6, 0, 3, 2)
+_BRAZE_ADDR_BITS = (7, 2, 3, 1, 0, 6, 4, 5)
 
 CHIPS = [
     ("c_5et_g.bin", 0x0000),  # 2-board 5E / 4-board 5F
@@ -71,28 +86,33 @@ CAVE3_END = 0x4000
 # Attract demo input table + driver (skipped in attract) — death spin cave
 CAVE4_ORG = 0x21D1
 CAVE4_END = 0x2207
-# End-of-level check — either player may finish (replaces stock $1E57–$1E8B)
+# End-of-level check — Y finish + rivet SCR_OWNER (replaces stock $1E57–$1E8B)
 CAVE_EOL_ORG = 0x1E57
 CAVE_EOL_END = 0x1E8C
 # Unused zeros after play jump table — how-high skip stub
 CAVE5_ORG = 0x0732
 CAVE5_END = 0x073C
-# Unused attract jump-table padding — HS dwell stub
-CAVE6_ORG = 0x0758
+# Attract jump-table modes 5–7 unused — mode-$0D P2 spin tick
+CAVE6_ORG = 0x0752
 CAVE6_END = 0x075C
-# Dead attract coin-digit tail (RET at $07A3) — 1UP+2UP draw
-CAVE_HUD_ORG = 0x07A4
+# Dead attract coin-digit tail (includes stock $07A3) — 1UP+2UP draw + press-start HUD
+CAVE_HUD_ORG = 0x07A3
 CAVE_HUD_END = 0x07C3
 # How-high meters reclaimed: shared "PRESS START" string (msgs 9/A)
 PRESS_START_ORG = 0x3CF0
+PRESS_START_END = 0x3CFE  # 14 bytes; stub follows
+# Post-draw how-high arm (via CALL from $0D62) — before logo at $3D08
+CAVE_HHMUS_ORG = 0x3CFE
+CAVE_HHMUS_END = 0x3D08
 # Full DUO KONG logo $3D08–$3D6B; stock level-init table stays at $3D9C
 CAVE7_ORG = 0x3D6C
 CAVE7_END = 0x3D9C
 LOGO_ORG = 0x3D08
 LOGO_END = 0x3D6C
 # How-high / 1P–2P button messages (skipped attract copy) — score/hammer helpers
+# Climb lim reclaims unused "PUSH" message ($3715–$371B; task NOP'd)
 CAVE8_ORG = 0x36CC
-CAVE8_END = 0x3715
+CAVE8_END = 0x371C
 # After JP at $0A53 — former 1UP body (cutscene helpers)
 CAVE_1UP_ORG = 0x0A56
 CAVE_1UP_END = 0x0A63
@@ -114,6 +134,7 @@ CAVE_RANGES = [
     (CAVE3_ORG, CAVE3_END),
     (CAVE4_ORG, CAVE4_END),
     (CAVE_EOL_ORG, CAVE_EOL_END),
+    (CAVE_HHMUS_ORG, CAVE_HHMUS_END),
     (CAVE7_ORG, CAVE7_END),
     (CAVE8_ORG, CAVE8_END),
 ]
@@ -194,6 +215,17 @@ def apply_hooks(prog: bytearray, syms: dict[str, int]) -> None:
     # execute #0C91 while GameMode2==8 — that INC would hit unused mode 9 ($0000).
     skip_hh = syms["duo_skip_howhigh"]
     patch_bytes(prog, 0x0712, bytes([skip_hh & 0xFF, skip_hh >> 8]))
+    # Mode $0B: stock #123C (mario init + WaitTimerMSB dwell). How-high is
+    # armed once at end of level draw — see $0D62 / duo_hh_arm.
+    # Mode $0D: wrap #127C so P2 corpse keeps spinning during Mario death.
+    death_tick = syms["duo_death_tick"]
+    patch_bytes(prog, 0x071C, bytes([death_tick & 0xFF, death_tick >> 8]))
+    # Level-draw dwell immediate: $40 → $A0 so how-high is audible before play.
+    # (Must patch $0D69, not $0D68 — $0D68 is the LD (HL),n opcode.)
+    patch_byte(prog, 0x0D69, 0xA0)
+    # CALL #2441 → CALL duo_hh_arm (checksum, then MUS_HOWHIGH $02 / dwell $80)
+    hh_arm = syms["duo_hh_arm"]
+    patch_bytes(prog, 0x0D62, bytes([0xCD, hh_arm & 0xFF, hh_arm >> 8]))
     patch_bytes(prog, 0x0720, bytes([0x1E, 0x14]))  # mode $0F → #141E (HS setup)
     patch_bytes(prog, 0x0724, bytes([0x1E, 0x14]))  # mode $11 → #141E
     patch_bytes(prog, 0x0726, bytes([0x1E, 0x14]))  # mode $12 → #141E
@@ -298,6 +330,31 @@ def apply_hooks(prog: bytearray, syms: dict[str, int]) -> None:
     for addr in (0x2746, 0x2768, 0x2784, 0x29E9, 0x2A90):
         patch_bytes(prog, addr, bytes([0x23, 0x62]))
 
+    # --- Cement factory P2 climb fix ---
+    # Stock #1D76 clamps climb when $621A is set (broken / retractable ladders).
+    # #2207 clears $621A only for the Mario slot during the P1 main loop — P2
+    # pass never runs it — so P2 stays clamped on pie-factory retractables.
+    # Skip the Y clamp on pie factory (screen $02). Mode 6/7 stay stock so the
+    # kong-climb intro + scary music still run; climb tail at $3715 (ex-"PUSH").
+    climb_lim = syms["duo_climb_lim"]
+    patch_bytes(
+        prog,
+        0x1D76,
+        bytes(
+            [
+                0x3A, 0x1A, 0x62,  # ld a,($621A)
+                0xA7,  # and a
+                0x28, 0x0E,  # jr z,$1D8A
+                0x3A, 0x27, 0x62,  # ld a,($6227)
+                0xFE, 0x02,  # cp $02
+                0x28, 0x07,  # jr z,$1D8A
+                0x3A, 0x1C, 0x62,  # ld a,($621C)
+                0xCD, climb_lim & 0xFF, climb_lim >> 8,  # call duo_climb_lim
+                0xD0,  # ret nc
+            ]
+        ),
+    )
+
     # Score RAM: $055F / $0538 use SCR_OWNER ($626B) instead of PlayerTurnA.
     # Earn sites latch SCR_OWNER; awards then credit the earner regardless of pass.
     patch_bytes(prog, 0x0539, bytes([0x6B, 0x62]))  # ld a,(SCR_OWNER)
@@ -362,12 +419,14 @@ def apply_hooks(prog: bytearray, syms: dict[str, int]) -> None:
     # $1977 CALL #21EE → NOPs (demo driver reclaimed for co-op cave)
     patch_bytes(prog, 0x1977, bytes([0x00, 0x00, 0x00]))
 
-    # Title: skip Jumpmen draw (cave7 reclaimed for score helpers)
-    patch_bytes(prog, 0x081C, bytes([0x00, 0x00, 0x00]))
-
     # 1UP routine → always draw 1UP + 2UP (stock #09EE reclaimed by co-op)
     draw_ups = syms["duo_draw_1up2up"]
     patch_bytes(prog, 0x0A53, bytes([0xC3, draw_ups & 0xFF, draw_ups >> 8]))
+
+    # Title: draw HUD in place of TM (3 free bytes). Must not JP from $082C —
+    # that overwrites the palette-flash stub at $082D (LD A,(#638B)).
+    patch_bytes(prog, 0x081C, bytes([0xCD, 0x98, 0x07]))  # CALL #0798 HUD
+    # Leave stock $082C RET + $082D LD A,(#638B) intact.
 
     # Insert-coin attract: after 1UP+2UP, queue P1+P2+TEAM scores then RET
     # (replaces dead TwoPlayerGame/#09EE gate + coin digits)
@@ -383,12 +442,11 @@ def apply_hooks(prog: bytearray, syms: dict[str, int]) -> None:
         ),
     )
 
-    # Title end: same HUD as insert-coin (1UP+2UP + P1/P2/TEAM scores)
-    patch_bytes(prog, 0x082C, bytes([0xC3, 0x98, 0x07]))
-
     # Press-start: clear then HUD (stock xor/NoCredits path unchanged)
     ps_clear = syms["duo_ps_clear"]
     patch_bytes(prog, 0x08BA, bytes([0xCD, ps_clear & 0xFF, ps_clear >> 8]))
+    # Kill "PUSH" task (LD DE,#030C / CALL #309F) — PRESS START is msgs 9/A.
+    patch_bytes(prog, 0x08C1, bytes([0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
 
     # --- Title / attract / coin-up (exact lengths, ROM charset) ---
     # Full girder logo at $3D08: DONKEY KONG → DUO KONG (stock $B0 tile).
@@ -413,17 +471,17 @@ def apply_hooks(prog: bytearray, syms: dict[str, int]) -> None:
     patch_byte(prog, 0x2445, (-chk) & 0xFF)  # LD A,n at $2444
     # $36B4 was "HIGH SCORE" (10) — middle label for combined total
     patch_bytes(prog, 0x36B4, encode_msg("TEAM SCORE"))
-    # Msgs 9/A bodies reclaimed for cave8; shared string in how-high meters.
-    # VRAM word $7729 matches stock msg 9/A; body 20 chars + $3F end.
-    press = bytes([0x29, 0x77]) + encode_msg("   PRESS START      ") + bytes([0x3F])
-    assert len(press) == 23
+    # Msgs 9/A → shared PRESS START at INSERT COIN VRAM ($76A7).
+    # 14 bytes leaves $3CFE–$3D07 for duo_hh_arm.
+    press = bytes([0xA7, 0x76]) + encode_msg("PRESS START") + bytes([0x3F])
+    assert len(press) == PRESS_START_END - PRESS_START_ORG
     patch_bytes(prog, PRESS_START_ORG, press)
     patch_bytes(prog, 0x365D, bytes([PRESS_START_ORG & 0xFF, PRESS_START_ORG >> 8]))
     patch_bytes(prog, 0x365F, bytes([PRESS_START_ORG & 0xFF, PRESS_START_ORG >> 8]))
     # $37D4 "INSERT COIN" (11) — keep
     # Skip "PLAYER/CO-OP … COIN" pricing line + coin-count digits on insert-coin attract
     patch_bytes(prog, 0x0787, bytes([0x00, 0x00, 0x00, 0x00]))  # was INC E / CALL #309F
-    patch_byte(prog, 0x07A3, 0xC9)  # RET — skip coins-needed digits at #756C/#768C
+    # $07A3+ is duo_draw_1up2up / duo_ps_clear (reclaimed coin-digit tail)
     # $37E5 "PLAYER" (6) within "  PLAYER    COIN" — unused now; leave or blank
     patch_bytes(prog, 0x37E5, encode_msg("CO-OP "))
 
@@ -452,6 +510,365 @@ def write_zip(src_zip: Path, chip_dir: Path, dest_zip: Path) -> None:
         for low, data in chip_map.items():
             if low not in written:
                 zout.writestr(low, data)
+
+
+def rom_crcs(rom_zip: Path) -> dict[str, str]:
+    """CRC32 (8 hex lowercase) for each file inside a MAME-style zip."""
+    out: dict[str, str] = {}
+    with zipfile.ZipFile(rom_zip) as z:
+        for info in z.infolist():
+            name = info.filename.split("/")[-1]
+            data = z.read(info.filename)
+            out[name] = f"{binascii.crc32(data) & 0xFFFFFFFF:08x}"
+    return out
+
+
+def write_arcade_release(src_zip: Path, chip_dir: Path, dest_zip: Path) -> None:
+    """Full US-set-1 arcade package: patched program EPROMs + stock PROMs.
+
+    Layout (PCB / burner friendly):
+      eprom-2532/   — four program chips to burn (only these change)
+      prom-stock/   — graphics / sound / color PROMs (unchanged from original)
+      dkong/        — flat complete set
+      dkong.zip     — complete set for MAME or board dumps
+      BURN.txt      — socket map
+    """
+    burn_txt = """Duo DK — arcade PCB burn package (Donkey Kong US set 1)
+
+HARDWARE
+  Target: stock Nintendo Donkey Kong PCB (2-board or 4-board CPU).
+  Cabinet: upright with two 4-way sticks + jump (IN0 = P1, IN1 = P2).
+  Only replace the four program EPROMs. Leave all PROMs as stock.
+
+BURN THESE (2532 / compatible) — folder eprom-2532/
+  c_5et_g.bin   CPU $0000-$0FFF   socket 5E (2-board) / 5F (4-board)
+  c_5ct_g.bin   CPU $1000-$1FFF   socket 5C (2-board) / 5G (4-board)
+  c_5bt_g.bin   CPU $2000-$2FFF   socket 5B (2-board) / 5H (4-board)
+  c_5at_g.bin   CPU $3000-$3FFF   socket 5A (2-board) / 5K (4-board)
+
+DO NOT BURN (stock, included for a complete set) — folder prom-stock/
+  c-2j.bpr  c-2k.bpr  v-5e.bpr
+  l_4m_b.bin  l_4n_b.bin  l_4r_b.bin  l_4s_b.bin
+  s_3i_b.bin  s_3j_b.bin
+  v_3pt.bin  v_5h_b.bin
+
+MAME / MiSTer
+  Use dkong.zip (or DuoDK.zip from build/) with the Duo DK .mra:
+    mame dkong -rompath <folder-with-dkong.zip> -window
+
+Controls: one credit, either start — both players always active.
+"""
+    dest_zip.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(src_zip) as zin, zipfile.ZipFile(
+        dest_zip, "w", compression=zipfile.ZIP_DEFLATED
+    ) as zout:
+        zout.writestr("BURN.txt", burn_txt)
+        names = {n.lower().split("/")[-1]: n for n in zin.namelist()}
+        for chip, _ in CHIPS:
+            data = (chip_dir / chip).read_bytes()
+            if len(data) != 4096:
+                raise SystemExit(f"ERROR: {chip} size {len(data)}, expected 4096")
+            zout.writestr(f"eprom-2532/{chip}", data)
+            zout.writestr(f"dkong/{chip}", data)
+        for name in OTHER_ROM_NAMES:
+            key = name.lower()
+            if key not in names:
+                raise SystemExit(f"ERROR: {name} missing from source zip (need full US set 1)")
+            data = zin.read(names[key])
+            zout.writestr(f"prom-stock/{name}", data)
+            zout.writestr(f"dkong/{name}", data)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as inner:
+            for chip, _ in CHIPS:
+                inner.writestr(chip, (chip_dir / chip).read_bytes())
+            for name in OTHER_ROM_NAMES:
+                inner.writestr(name, zin.read(names[name.lower()]))
+        zout.writestr("dkong.zip", buf.getvalue())
+
+
+def _bitswap8(val: int, order: tuple[int, ...]) -> int:
+    """MAME bitswap<8>(val, b7..b0): order[i] is the source bit for new bit (7-i)."""
+    out = 0
+    for i, src in enumerate(order):
+        if val & (1 << src):
+            out |= 1 << (7 - i)
+    return out
+
+
+def braze_decrypt(rom: bytes) -> bytes:
+    """Descramble a Braze DK EPROM image to CPU address space (MAME braze_decrypt_rom)."""
+    if len(rom) == 0x8000:
+        src = rom + rom  # 27256 mirrored like MAME ROM_RELOAD
+    elif len(rom) == 0x10000:
+        src = rom
+    else:
+        raise ValueError(f"Braze ROM size {len(rom)}, expected 32768 or 65536")
+    dest = bytearray(0x10000)
+    for mem in range(0x10000):
+        newmem = (_bitswap8(mem >> 8, _BRAZE_ADDR_BITS) << 8) | (mem & 0xFF)
+        dest[newmem] = _bitswap8(src[mem], _BRAZE_DATA_BITS)
+    return bytes(dest)
+
+
+def braze_encrypt(plain: bytes) -> bytes:
+    """Inverse of braze_decrypt (64 KiB plain → 64 KiB scrambled)."""
+    if len(plain) != 0x10000:
+        raise ValueError(f"plain size {len(plain)}, expected 65536")
+    data_enc = [0] * 256
+    for b in range(256):
+        data_enc[_bitswap8(b, _BRAZE_DATA_BITS)] = b
+    addr_inv = {_bitswap8(h, _BRAZE_ADDR_BITS): h for h in range(256)}
+    out = bytearray(0x10000)
+    for newmem in range(0x10000):
+        mem = (addr_inv[newmem >> 8] << 8) | (newmem & 0xFF)
+        out[mem] = data_enc[plain[newmem]]
+    return bytes(out)
+
+
+def load_braze_dk12() -> bytes:
+    """Load official dk_12.bin (cache under build/cache/, else download)."""
+    cache = ROOT / "build" / "cache" / "dk_12.bin"
+    candidates = [
+        cache,
+        ROOT / "roms" / "dk_12.bin",
+        ROOT / "vendor" / "braze" / "dk_12.bin",
+    ]
+    data: bytes | None = None
+    for path in candidates:
+        if path.is_file():
+            data = path.read_bytes()
+            break
+    if data is None:
+        print(f"fetching Braze dk_12.bin from {BRAZE_DK12_URL}")
+        try:
+            with urllib.request.urlopen(BRAZE_DK12_URL, timeout=60) as resp:
+                data = resp.read()
+        except (urllib.error.URLError, TimeoutError) as exc:
+            raise SystemExit(
+                "ERROR: need Braze dk_12.bin to build the 27256 drop-in.\n"
+                f"  Download: {BRAZE_DK12_URL}\n"
+                f"  Save as:  {cache}\n"
+                f"  ({exc})"
+            ) from exc
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_bytes(data)
+    if len(data) != 0x8000:
+        raise SystemExit(f"ERROR: dk_12.bin size {len(data)}, expected 32768")
+    crc = binascii.crc32(data) & 0xFFFFFFFF
+    digest = hashlib.sha1(data).hexdigest()
+    if crc != BRAZE_DK12_CRC32 or digest != BRAZE_DK12_SHA1:
+        raise SystemExit(
+            f"ERROR: dk_12.bin hash mismatch (crc32={crc:08x} sha1={digest}); "
+            f"expected Braze DK HS 1.2 (crc32={BRAZE_DK12_CRC32:08x})"
+        )
+    return data
+
+
+def make_braze_duodk_27256(duo_16k: bytes, stock_16k: bytes, dk12: bytes) -> bytes:
+    """Merge Duo deltas into descrambled Braze 1.2, re-scramble for a 27256.
+
+    Starts from official dk_12.bin (stock game + Braze hooks/menus/firmware),
+    then overlays only bytes where Duo differs from stock. That keeps Braze
+    boot/diagnostics/HS hooks that Duo does not touch. The sole intentional
+    overwrite of a Braze game hook is $134B–$134E (Duo reclaims the old 2P
+    GO cave). GFX/sound on the PCB stay stock; only the daughterboard EPROM
+    is replaced (same model as Jeff's Foundry Braze upgrade).
+    """
+    if len(duo_16k) != 0x4000 or len(stock_16k) != 0x4000:
+        raise ValueError("duo/stock program images must be 16384 bytes")
+    plain = bytearray(braze_decrypt(dk12))
+    for i, (d, s) in enumerate(zip(duo_16k, stock_16k)):
+        if d == s:
+            continue
+        plain[i] = d
+        plain[0x8000 + i] = d  # mirrored bank on 32K kits
+    scrambled = braze_encrypt(bytes(plain))
+    out = scrambled[0:0x8000]
+    if out != scrambled[0x8000:]:
+        raise SystemExit("ERROR: Braze re-scramble halves diverged (internal bug)")
+    # Sanity: firmware window unchanged; Duo deltas present in game window
+    check = braze_decrypt(out)
+    if check[0x6000:0x8000] != plain[0x6000:0x8000]:
+        raise SystemExit("ERROR: Braze firmware region corrupted during merge")
+    for i, (d, s) in enumerate(zip(duo_16k, stock_16k)):
+        if d != s and check[i] != d:
+            raise SystemExit(f"ERROR: Duo delta missing at ${i:04X} after merge")
+    return out
+
+
+def write_braze_release(chip_dir: Path, stock_16k: bytes, dest_zip: Path) -> None:
+    """Braze DK pack: 27256 drop-in for HS kits + 4×2532 fallback if kit removed.
+
+    Drop-in is built from official Braze dk_12.bin (line scramble reverse-
+    engineered in MAME) with Duo program deltas overlaid — same approach as
+    commercial Braze-compatible hacks (e.g. Foundry for Brasington HS kits).
+    Combo / DDK / IKE 27512 images are not produced (different dual-game layout).
+    """
+    concat = bytearray()
+    for chip, _ in CHIPS:
+        data = (chip_dir / chip).read_bytes()
+        if len(data) != 4096:
+            raise SystemExit(f"ERROR: {chip} size {len(data)}, expected 4096")
+        concat += data
+    duo_16k = bytes(concat)
+    dk12 = load_braze_dk12()
+    drop_in = make_braze_duodk_27256(duo_16k, stock_16k, dk12)
+    drop_crc = binascii.crc32(drop_in) & 0xFFFFFFFF
+
+    burn = f"""Duo DK — Braze DK kit / program-EPROM pack
+==========================================
+
+OPTION A (preferred on a Braze High Score Save kit) — single 27256
+  Keep the Braze daughterboard installed. Burn ONLY:
+
+    braze-27256/dk_12_duodk.bin   ({len(drop_in)} bytes, CRC32 {drop_crc:08X})
+
+  into the EPROM socket on the Braze HS PCB (same chip Braze ships as
+  dk_12.bin — 27256 / 32 KiB). Do NOT change the four program EPROMs on
+  the original CPU board; the kit overrides them.
+
+  Built from Braze Donkey Kong HS kit 1.2 (public kit-owner image) with
+  Duo co-op deltas merged, then re-scrambled (MAME bitswap). Retains Braze
+  boot diagnostics, settings menu, free-play, and EEPROM high-score save
+  hooks that Duo does not replace. Duo overwrites Braze's hook at
+  $134B–$134E (old 2P GO / lives path) because that cave holds co-op code.
+
+  NOT for: Double Donkey Kong (ddk_12), DK/JR combo (kong_12), or IKE
+  (kong_ike) 27512 images — different layouts. Use Option B, or ask for
+  a dedicated combo build.
+
+OPTION B — remove Braze, burn four 2532s on the CPU board
+  1) Remove the Braze daughterboard; restore the stock Z80 in the CPU socket.
+  2) Burn the four program chips below.
+  3) Leave graphics / sound / color PROMs stock.
+
+  MAME names (folder eprom-2532/) — also in build/duodk/
+    c_5et_g.bin   CPU $0000-$0FFF
+    c_5ct_g.bin   CPU $1000-$1FFF
+    c_5bt_g.bin   CPU $2000-$2FFF
+    c_5at_g.bin   CPU $3000-$3FFF
+
+  2-board CPU sockets (folder socket-2board/) — Braze tech-doc labels
+    5E.bin  → socket 5E   ($0000)   = c_5et_g.bin
+    5C.bin  → socket 5C   ($1000)   = c_5ct_g.bin
+    5B.bin  → socket 5B   ($2000)   = c_5bt_g.bin
+    5A.bin  → socket 5A   ($3000)   = c_5at_g.bin
+
+  4-board CPU sockets (folder socket-4board/)
+    5F.bin  → socket 5F   ($0000)   = c_5et_g.bin
+    5G.bin  → socket 5G   ($1000)   = c_5ct_g.bin
+    5H.bin  → socket 5H   ($2000)   = c_5bt_g.bin
+    5K.bin  → socket 5K   ($3000)   = c_5at_g.bin
+
+  EPROM type: 2532 (or 2732 + adapter). Optional: duodk-16k.bin (concat).
+
+DO NOT REPLACE (either option)
+  Sound (s_3i / s_3j), video chars (v_*), sprites (l_*), color PROMs.
+
+CONTROLS
+  One credit, either start — both players always active.
+  P1 = IN0, P2 = IN1 (second stick + jump on the Nintendo Classic edge).
+
+RELATED PACKAGES
+  Full MAME/PCB set:  build/DuoDK-arcade-complete.zip
+  MiSTer:             build/DuoDK.zip + build/Duo DK (Co-op).mra
+                      (or build/DuoDK-mister.zip)
+
+SOURCE NOTE
+  Stock Braze image: {BRAZE_DK12_URL}
+  Scramble: MAME nintendo/dkong.cpp braze_decrypt_rom (data + A8–A15 swap).
+"""
+    board_2 = [
+        ("5E.bin", "c_5et_g.bin"),
+        ("5C.bin", "c_5ct_g.bin"),
+        ("5B.bin", "c_5bt_g.bin"),
+        ("5A.bin", "c_5at_g.bin"),
+    ]
+    board_4 = [
+        ("5F.bin", "c_5et_g.bin"),
+        ("5G.bin", "c_5ct_g.bin"),
+        ("5H.bin", "c_5bt_g.bin"),
+        ("5K.bin", "c_5at_g.bin"),
+    ]
+    dest_zip.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(dest_zip, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+        zout.writestr("BURN-BRAZE.txt", burn)
+        zout.writestr("README.txt", burn)
+        zout.writestr("braze-27256/dk_12_duodk.bin", drop_in)
+        for chip, _ in CHIPS:
+            zout.writestr(f"eprom-2532/{chip}", (chip_dir / chip).read_bytes())
+        for name, chip in board_2:
+            zout.writestr(f"socket-2board/{name}", (chip_dir / chip).read_bytes())
+        for name, chip in board_4:
+            zout.writestr(f"socket-4board/{name}", (chip_dir / chip).read_bytes())
+        zout.writestr("duodk-16k.bin", duo_16k)
+    print(f"  Braze 27256 drop-in CRC32={drop_crc:08X}")
+
+
+def write_mister_package(rom_zip: Path, mra_path: Path, dest_zip: Path) -> None:
+    """SD-card friendly MiSTer pack: DuoDK.zip + matching .mra."""
+    dest_zip.parent.mkdir(parents=True, exist_ok=True)
+    readme = """Duo DK — MiSTer package
+=======================
+
+1. Copy DuoDK.zip to /media/fat/games/mame/  (or your MAME rompath).
+2. Copy "Duo DK (Co-op).mra" to /media/fat/_Arcade/ (or a Donkey Kong folder).
+3. Launch from the Arcade menu — RBF is donkeykong (same as stock DK).
+
+Program CRC32s in the .mra must match DuoDK.zip (regenerated by tools/build.py).
+Controls: map P1 and P2 sticks + jump; one credit / either start = co-op.
+"""
+    with zipfile.ZipFile(dest_zip, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+        zout.writestr("README.txt", readme)
+        zout.writestr("DuoDK.zip", rom_zip.read_bytes())
+        zout.writestr(mra_path.name, mra_path.read_bytes())
+
+
+def write_mister_mra(rom_zip: Path, dest_mra: Path, zip_name: str = "DuoDK.zip") -> None:
+    """Generate a MiSTer .mra from the official DK US Set 1 template + Duo DK CRCs."""
+    template = ROOT / "mister" / "_template_DonkeyKong_US_Set1.mra"
+    if not template.is_file():
+        raise SystemExit(
+            f"ERROR: missing {template} — re-download Arcade-DonkeyKong US Set 1 .mra"
+        )
+    crcs = rom_crcs(rom_zip)
+    required = [c for c, _ in CHIPS] + OTHER_ROM_NAMES
+    for name in required:
+        if name not in crcs:
+            raise SystemExit(f"ERROR: {name} missing from {rom_zip} (needed for MRA)")
+
+    text = template.read_text()
+    text = text.replace("<name>Donkey Kong</name>", "<name>Duo DK</name>", 1)
+    text = text.replace("<homebrew>no</homebrew>", "<homebrew>yes</homebrew>", 1)
+    text = text.replace("<version>Set 1</version>", "<version>Co-op hack</version>", 1)
+    text = text.replace("<setname>dkong</setname>", "<setname>duodk</setname>", 1)
+    text = text.replace("<about></about>", "<about>Duo DK — simultaneous 2P co-op ROM hack of Donkey Kong (US set 1)</about>", 1)
+    text = text.replace(
+        "<players>2 (alternating)</players>",
+        "<players>2 (simultaneous)</players>",
+        1,
+    )
+    # Drop stock md5 (concat image differs); point zip at DuoDK.zip
+    text = re.sub(
+        r'<rom index="0" md5="[0-9a-fA-F]+" zip="dkong\.zip">',
+        f'<rom index="0" zip="{zip_name}">',
+        text,
+        count=1,
+    )
+    # Update CRC on every <part> that references a ROM file by name
+    def _repl_part(m: re.Match[str]) -> str:
+        name = m.group(1)
+        if name not in crcs:
+            return m.group(0)
+        return f'<part crc="{crcs[name]}" name="{name}"></part>'
+
+    text = re.sub(
+        r'<part crc="[0-9a-fA-F]+" name="([^"]+)"></part>',
+        _repl_part,
+        text,
+    )
+    dest_mra.parent.mkdir(parents=True, exist_ok=True)
+    dest_mra.write_text(text)
 
 
 def write_ips(original: bytes, patched: bytes, path: Path) -> None:
@@ -547,6 +964,20 @@ def build() -> int:
     ips_path = ROOT / "build" / "duodk.ips"
     write_ips(bytes(original), bytes(patched), ips_path)
 
+    # Clear names for distribution / MiSTer / Braze
+    duodk_zip = ROOT / "build" / "DuoDK.zip"
+    shutil.copy2(out_zip, duodk_zip)
+    arcade_zip = ROOT / "build" / "DuoDK-arcade-complete.zip"
+    write_arcade_release(src_zip, out_dir, arcade_zip)
+    braze_zip = ROOT / "build" / "DuoDK-braze.zip"
+    write_braze_release(out_dir, bytes(original), braze_zip)
+    mra_build = ROOT / "build" / "Duo DK (Co-op).mra"
+    mra_mister = ROOT / "mister" / "Duo DK (Co-op).mra"
+    write_mister_mra(out_zip, mra_build, zip_name="DuoDK.zip")
+    shutil.copy2(mra_build, mra_mister)
+    mister_zip = ROOT / "build" / "DuoDK-mister.zip"
+    write_mister_package(duodk_zip, mra_build, mister_zip)
+
     # Also stage into roms/ for local MAME test (does not overwrite original symlink target if careful)
     mame_roms = ROOT / "roms" / "patched"
     mame_roms.mkdir(parents=True, exist_ok=True)
@@ -554,8 +985,17 @@ def build() -> int:
 
     print(f"wrote chips: {out_dir}")
     print(f"wrote MAME zip: {out_zip}")
+    print(f"wrote DuoDK.zip: {duodk_zip}")
+    print(f"wrote arcade package: {arcade_zip}")
+    print(f"wrote Braze package: {braze_zip}")
+    print(f"wrote MiSTer MRA: {mra_build}")
+    print(f"wrote MiSTer package: {mister_zip}")
     print(f"wrote IPS: {ips_path}")
     print(f"patched SHA1: {sha1(patched)}")
+    print("program CRCs:")
+    for name, crc in sorted(rom_crcs(out_zip).items()):
+        if name.startswith("c_5"):
+            print(f"  {name}: {crc}")
     print("\nMAME test:")
     print(f'  mame dkong -rompath "{mame_roms}" -window')
     return 0

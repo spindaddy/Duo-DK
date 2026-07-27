@@ -24,6 +24,10 @@ python3 tools/build.py
 
 Do **not** replace graphics, sound, or color PROMs — only these four program chips.
 
+## Braze High Score Save kit
+
+If the board already has a Braze / Brasington HS daughterboard, prefer the single **27256** drop-in in `build/DuoDK-braze.zip` → `braze-27256/dk_12_duodk.bin` (keep the kit installed; do not burn the four CPU-board program chips). See `BURN-BRAZE.txt` inside that zip. The four 2532 images remain as a fallback if you remove the Braze board.
+
 ## Cabinet controls (Nintendo Classic edge)
 
 Upright DK panels with two 4-way sticks are already wired for simultaneous sticks. The stock game only reads P2 on the other player’s turn; Duo DK reads **IN1** every frame for player 2.

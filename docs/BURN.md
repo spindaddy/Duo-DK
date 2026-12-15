@@ -22,7 +22,7 @@ python3 tools/build.py
 | `c_5bt_g.bin` | `$2000–$2FFF` | **5B** | **5H** |
 | `c_5at_g.bin` | `$3000–$3FFF` | **5A** | **5K** |
 
-Do **not** replace graphics, sound, or color PROMs — only these four program chips.
+Also burn the Duo **color** PROMs for green P2 clothes (`prom-color/c-2j.bpr`, `prom-color/c-2k.bpr` from the arcade package). Leave graphics and sound PROMs stock.
 
 ## Braze High Score Save kit
 

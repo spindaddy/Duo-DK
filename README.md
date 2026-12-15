@@ -35,7 +35,7 @@ Attract shows stock title; mid-screen score label is **TEAM SCORE**.
 
 ## What’s in Phase 1
 
-- Second Jumpman (cyan sprite at `$6A70`)
+- Second Jumpman (green clothes at `$6A70`; color PROM pens from DK hacking guide)
 - Full stock movement/jump/climb for P2 via state-swap + IN1
 - Hostile collision for both; shared lives (start 7)
 - Combined **TEAM SCORE**; stock NAME REGISTRATION for one shared name if the team total makes the table

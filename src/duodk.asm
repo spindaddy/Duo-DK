@@ -1,14 +1,18 @@
 ; Duo DK — simultaneous co-op
 ; Cave reclaim (stock HS name entry restored at $1486–$1614):
 ;   $09D6–$0A36  unused 2P start modes 2–4
-;   $0BDA–$0C90  how-high intro (mode 8 → $0732 skip)
+;   $0BDA–$0C8E  how-high intro (mode 8 → $0732 skip) + who-died entries
 ;   $1344–$1395  unused 2P GO (mode $0F) + former mode-$10 slot
 ;   $1396–$13C9  spawn + mode $10 bridge (always → mode $14)
 ;   $1E57–$1E8B  end-of-level (Y finish + rivet SCR_OWNER)
 ;   $3715–$371B  duo_climb_lim (ex-"PUSH" message; task NOP'd)
 ;   $0752–$075B  mode-$0D P2 spin tick (attract table modes 5–7)
+;   $0763–$0778  nearest living player (ex attract mode-1 demo)
+;   $0918–$0937  duo_pick ($0916 is JR $0938; old 2P start)
+;   $1278–$127A  abs, falls into the RET at $127B
 ;   $21D1–$2207  lose-life / go / lose-promo / P2 move / attract dwell
-; Cave2 $3F38–$3FA0  elev/conveyor $3F24–$3F37  $3FBA–$3FBF cyan  Cave3 $3FC8–$4000
+;   $37E1–$3805  duo_drop_hammer (ex pricing line; task at $0787 NOP'd)
+; Cave2 $3F38–$3FA0  elev/conveyor $3F24–$3F37  $3FBA rivet-win copy  Cave3 $3FC9–$4000
 ;
 ; Bak RAM is outside the high-score table ($6100–$61A9) and HS scratch
 ; ($61AA–$61CA). Stock percolate uses $61CA as temp — keep clear.
@@ -67,6 +71,57 @@ duo_death_tick:
         or      a
         call    nz,duo_p2_spin
         jp      $127C
+
+; Nearest living player by screen X. Dead P2 (state 0) uses the Mario
+; block, which is P2 after promote. Tie goes to P2. Barrel ladder
+; "walking toward me" still reads P1's stick — no room for P2 input.
+        org     $0763
+duo_aim_y:
+        call    duo_aim_x
+        inc     hl
+        inc     hl              ; X addr + 2 = Y
+        ld      a,(hl)
+        ret
+duo_aim_x:
+        db      $DD,$46,$03     ; ld b,(ix+3) enemy X
+        call    duo_pick
+        ld      a,(hl)
+        ret
+duo_spawn_x:
+        ld      b,$80           ; oil can / screen center
+        call    duo_pick
+        ld      a,(hl)
+        ret
+
+; B = reference X. HL = chosen player's X address. Preserves C, D, E.
+; |dx|==255 while P2 is dead would pick the corpse; screen X never spans that.
+        org     $0918
+duo_pick:
+        push    bc
+        ld      c,$FF
+        ld      a,(P2_STATE)
+        or      a
+        jr      z,duo_pick_p1
+        ld      a,(P2_STATE+3)
+        sub     b
+        call    duo_abs
+        ld      c,a
+duo_pick_p1:
+        ld      hl,Mario+3
+        ld      a,b
+        sub     (hl)
+        call    duo_abs
+        cp      c
+        pop     bc
+        ret     c               ; P1 strictly closer
+        ld      hl,P2_STATE+3
+        ret
+
+; |A|. RET NC falls through the NEG into the stock RET at $127B.
+        org     $1278
+duo_abs:
+        ret     nc
+        neg
 
 ; After level-draw checksum (#2441): one-shot how-high arm.
 ; Level draw already wrote stage BGM into $6089; stock $608B=$03 is burned
@@ -132,16 +187,13 @@ duo_keep_sc:
         call    $2808
         xor     a
         ld      (PlayerTurnA),a         ; always P1 after P2 pass
-        ld      (P2_DIED),a
         ld      hl,(IN_BAK)
         ld      (InputState),hl
-
+        ; MarioAlive is only 0 or 1. This block is still P2, so a
+        ; cleared alive flag means P2 just died.
         ld      a,(MarioAlive)
-        or      a
-        jr      nz,duo_p2_ok
-        inc     a
+        xor     $01
         ld      (P2_DIED),a
-duo_p2_ok:
         ld      hl,Mario
         ld      de,P2_STATE
         ld      bc,STATE_LEN
@@ -165,6 +217,14 @@ duo_p2_ok:
         or      a
         jp      duo_p2_finish
 
+; Who-died entries (were $3FBA). A = 0 for P1, 1 for P2.
+duo_lose_p1:
+        xor     a
+        jp      duo_lose_life
+duo_lose_p2:
+        ld      a,$01
+        jp      duo_lose_life
+
 ; ---------- unused 2P start modes 2–4 ----------
         org     $09D6
 
@@ -181,7 +241,7 @@ duo_frame:
         or      a
         jr      z,duo_not_prim
         ld      (PlayerTurnA),a
-        call    duo_cyan_mario
+        call    duo_green_mario
         jr      duo_check_dead
 duo_not_prim:
         ld      a,(P2_INIT)
@@ -199,14 +259,14 @@ duo_check_dead:
         ld      a,(P2_STATE)
         or      a
         jr      nz,duo_do_promote
-        call    duo_lose_life
+        call    duo_lose_life           ; A is 0: P1 died, P2 already dead
         jr      duo_back
 duo_do_promote:
         call    duo_promote
         jr      duo_back
 
 duo_surv_die:
-        call    duo_lose_life
+        call    duo_lose_life           ; A is P2_PRIMARY (1)
         xor     a
         ld      (P2_SPRITE),a
 duo_back:
@@ -254,9 +314,11 @@ duo_read_in1:
         ret
 
 duo_paint_p2:
-        ; P2 sprite color $09 (stock bank). One attribute picks all
-        ; four pens — cannot recolor overalls alone without PROM edits.
-        ld      a,$09
+        ; P2 sprite color $0D — PROM bank clones Mario ($02) with green
+        ; clothes (c-2j=$0E, c-2k=$0B; donkeykonghacks.net hacking5).
+        ; Not $00–$06: those v-5e codes paint girders/background.
+        ; Not $0F: stock black covers above Kong's ladder (#0FB5).
+        ld      a,$0D
         ld      (P2_SPR_BAK+2),a
         ld      (P2_STATE+8),a
 duo_paint_raw:
@@ -343,20 +405,21 @@ duo_ps_clear:
         call    $0874
         jp      $0798
 
+; 1UP entry is JP at $0A4D; $0A50–$0A55 holds green (was pad NOPs + old JP).
+        org     $0A50
+duo_green_mario:
+        ld      a,$0D
+        ld      (Mario+8),a
+        ret
+
 ; ---------- former 1UP body — stage P2 sprite into cutscene ----------
+; duo_copy4 skips the copy when P2 already lives in the Mario block.
         org     $0A56
 duo_eol_p2_win:
         ld      hl,P2_SPR_BAK
         ld      de,MarioSprite
         call    duo_copy4
         jp      duo_eol_p2_a
-
-; ---------- how-high tail — 4-byte copy ----------
-        org     $0C8A
-duo_copy4:
-        ld      bc,$0004
-        ldir
-        ret
 
 ; ---------- cave8 free — face Pauline ----------
         org     $3704
@@ -420,7 +483,6 @@ duo_eol_ge:
         org     $36CC
 
 duo_score_now:
-        push    bc
         ld      a,($6342)
         rrca
         jr      c,duo_score_go
@@ -429,10 +491,7 @@ duo_score_now:
         ld      a,(HAM_OWNER)
         ld      (SCR_OWNER),a
 duo_score_go:
-        ld      a,e
-        call    $051C
-        pop     bc
-        ret
+        jp      duo_score_finish
 
 ; Tag owner at grab. Use PlayerTurnA|P2_PRIMARY so solo-P2 still
 ; credits P2 even if PlayerTurnA was left at 0. Hit must NOT use B —
@@ -452,15 +511,23 @@ duo_ham_tag:
         ld      (hl),a
         ld      (HAM_OWNER),a
         ret
-duo_ham_hit:
-        ld      ($6350),a
+
+; Conveyor stub relocated from $3FC0. Must end before $3704 —
+; duo_eol_p2_a lives there, and an overlap turns the rivet win into a RET.
+duo_ladder_spr:
+        ld      hl,MarioSprite+1
+        ld      (hl),$03
+        inc     l
+        inc     l
         ret
 
 ; ---------- end-of-level ($1E57–$1E8B; climb lim moved off) ----------
 ; Non-rivet: living P2 Y first (last-frame), then Mario. Rivets: finisher is
 ; who cleared the last rivet — latched in SCR_OWNER by duo_arm_score at #1AAC.
 ; EOL runs on the P1 pass ($19B9) before P2 ($19C2), so when P2 took the last
-; rivet, SCR_OWNER stays 1 into the next frame's check; stage P2_SPR_BAK.
+; rivet, SCR_OWNER stays 1 into the next frame's check. duo_copy4 stages
+; P2_SPR_BAK, unless P2_PRIMARY is set — then that bak is P1's corpse and
+; the live Mario block is already the winner.
         org     $1E57
 duo_eol:
         ld      a,($6227)
@@ -503,11 +570,63 @@ duo_p2_move_tail:
 duo_p2_conv:
         jp      $2AD3
 
-; ---------- unused NOPs after pie-factory ladder patch ----------
+; ---------- pricing line $37E1–$3805 (task $0787 NOP'd) ----------
+; A = player who just died (0 = P1, 1 = P2). A resting hammer has +01 clear
+; even when its slot byte is still 0, so owner match alone must not hide it.
+        org     $37E1
+duo_drop_hammer:
+        ld      c,a
+        ld      hl,HAM_SLOT0
+        ld      de,$6681
+        call    duo_drop_one
+        inc     hl
+        ld      de,$6691
+duo_drop_one:
+        ld      a,(hl)
+        cp      c
+        ret     nz
+        ld      a,(de)
+        or      a
+        ret     z
+        xor     a
+        ld      (de),a
+        dec     e
+        ld      (de),a
+        ld      a,e
+        and     $10
+        rrca
+        rrca
+        add     a,$18
+        ld      e,a
+        ld      d,$6A
+        xor     a
+        ld      (de),a
+        ret
+
+; #051C returns with B = 1..3 (high-score compare). The points sprite
+; at #1E3B stores B as its tile, so a bare jump there draws a Mario.
+        org     $3806
+duo_score_finish:
+        push    bc
+        ld      a,e
+        call    $051C
+        pop     bc
+        ret
+
+; ---------- $3FBA: stage the rivet winner (lose entries live in the HH cave) ----------
+; HL = source sprite, DE = MarioSprite. P2 primary: bak is P1's corpse and
+; the Mario block is already green P2, so leave both alone. Otherwise copy
+; P2's sprite (color survives #18EE) and P2's X into $6203 (which side
+; they meet Pauline on).
         org     $3FBA
-duo_cyan_mario:
-        ld      a,$09
-        ld      (Mario+8),a
+duo_copy4:
+        ld      a,(P2_PRIMARY)
+        or      a
+        ret     nz
+        ld      a,(hl)
+        ld      (Mario+3),a
+        ld      bc,$0004
+        ldir
         ret
 
 ; ---------- cave 2 (after elev/conveyor tail) ----------
@@ -523,7 +642,7 @@ duo_promote:
         ld      de,Mario
         ld      bc,STATE_LEN
         ldir
-        call    duo_cyan_mario
+        call    duo_green_mario
         call    $1DA6
         ld      a,$01
         ld      (P2_PRIMARY),a
@@ -532,7 +651,7 @@ duo_promote:
         jr      duo_p2_corpse_anim
 
 duo_p2_start_death:
-        call    duo_lose_life           ; last life: also zeros MarioAlive → both die
+        call    duo_lose_p2             ; mario block is P1 again; dead player is P2
 duo_p2_corpse_anim:
         ld      hl,P2_SPR_BAK+1
         ld      a,$F0
@@ -570,8 +689,8 @@ duo_rivets:
         ld      (hl),a
         ret
 
-; ---------- cave 3 ----------
-        org     $3FC8
+; ---------- cave 3 ($3FC9; $3FC8 belongs to duo_copy4) ----------
+        org     $3FC9
 
 duo_lives_draw:
         ld      de,$0601
@@ -591,7 +710,7 @@ duo_p2_spin:
         ld      (hl),$02
         inc     l
         ld      (hl),$18
-        jp      duo_set_halo
+        jr      duo_set_halo
 duo_spin_vanish:
         xor     a
         ld      (hl),a
@@ -611,6 +730,8 @@ duo_spin_anim:
         org     $21D1
 
 ; Shared lives: DEC; on 0 force MarioAlive clear so #19C5 → mode $0D → #12F2 GO.
+; A on entry is who died (0 P1, 1 P2). Both-dead and P2-primary already
+; have that in A. Promote and the P2 pass do not — they use duo_lose_p1/p2.
 ; Last life from promote: abort swap, still start P2 corpse (both animate).
 ; Mode $0D ticks P2 spin via duo_death_tick ($0752).
 duo_park_score:
@@ -621,20 +742,17 @@ duo_park_score:
         ret
 
 duo_lose_life:
+        call    duo_drop_hammer
         ld      hl,Lives
         dec     (hl)
-        jr      z,duo_go
-        jp      duo_lives_draw
-
-; Last life: Lives already 0 from DEC; force Mario dead for mode $0D.
-duo_go:
+        jp      nz,duo_lives_draw
         xor     a
         ld      (MarioAlive),a
         ret
 
 ; Promote only: on last life POP body, start P2 corpse, RET to grandparent.
 duo_lose_promo:
-        call    duo_lose_life
+        call    duo_lose_p1             ; A was P2_STATE (nonzero); P1 is who died
         ld      a,(Lives)
         or      a
         ret     nz

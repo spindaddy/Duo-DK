@@ -37,14 +37,14 @@
 	<rom index="1"></rom>
 	<rom index="0" zip="DuoDK.zip">
 		<!-- Main CPU 32k -->
-		<part crc="d8a52789" name="c_5et_g.bin"></part>
-		<part crc="3939fc72" name="c_5ct_g.bin"></part>
-		<part crc="eb6154f6" name="c_5bt_g.bin"></part>
-		<part crc="a8401643" name="c_5at_g.bin"></part>
-		<part crc="d8a52789" name="c_5et_g.bin"></part>
-		<part crc="3939fc72" name="c_5ct_g.bin"></part>
-		<part crc="eb6154f6" name="c_5bt_g.bin"></part>
-		<part crc="a8401643" name="c_5at_g.bin"></part>
+		<part crc="015f247c" name="c_5et_g.bin"></part>
+		<part crc="92a19175" name="c_5ct_g.bin"></part>
+		<part crc="f9dc8de9" name="c_5bt_g.bin"></part>
+		<part crc="686112e0" name="c_5at_g.bin"></part>
+		<part crc="015f247c" name="c_5et_g.bin"></part>
+		<part crc="92a19175" name="c_5ct_g.bin"></part>
+		<part crc="f9dc8de9" name="c_5bt_g.bin"></part>
+		<part crc="686112e0" name="c_5at_g.bin"></part>
 		<!-- GFX1 8k -->
 		<part crc="15e9c5e9" name="v_3pt.bin"></part>
 		<part crc="15e9c5e9" name="v_3pt.bin"></part>
@@ -63,10 +63,10 @@
 		<part crc="45a4ed06" name="s_3i_b.bin"></part>
 		<part crc="4743fe92" name="s_3j_b.bin"></part>
 		<!-- LUTs 3x256 -->
-		<part crc="e273ede5" name="c-2k.bpr"></part>
-		<part crc="e273ede5" name="c-2k.bpr"></part>
-		<part crc="d6412358" name="c-2j.bpr"></part>
-		<part crc="d6412358" name="c-2j.bpr"></part>
+		<part crc="df0f60a3" name="c-2k.bpr"></part>
+		<part crc="df0f60a3" name="c-2k.bpr"></part>
+		<part crc="9bad27e7" name="c-2j.bpr"></part>
+		<part crc="9bad27e7" name="c-2j.bpr"></part>
 		<part crc="b869b8f5" name="v-5e.bpr"></part>
 		<part repeat="2816">00</part>
 		<!-- WAVs -->

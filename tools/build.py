@@ -55,6 +55,17 @@ OTHER_ROM_NAMES = [
     "v_5h_b.bin",
 ]
 
+# P2 Jumpman sprite attribute (see duo_paint_p2 / duo_green_mario).
+# Cloned from Mario attr $02 with clothes pen set to hacking5 green.
+# Must be $07+ — v-5e.bpr only uses color codes $00–$06 (girders/bg).
+# Must not be $0F: that slot is the opaque black used by the three
+# 16x16 covers above Kong's ladder (#0FB5) and the elevator caps.
+P2_SPRITE_COLOR = 0x0D
+MARIO_SPRITE_COLOR = 0x02
+# donkeykonghacks.net/page_hacking5.html — green = c-2j $0E, c-2k $0B
+P2_GREEN_J = 0x0E
+P2_GREEN_K = 0x0B
+
 # Known-good SHA1 of concatenated US set 1 program ROMs (16 KiB)
 PROG_SHA1 = "1cf2565131fb90940979659aa6493f7081dd0211"
 
@@ -77,11 +88,14 @@ CAVE_TM_ORG = 0x3F24
 CAVE_TM_END = 0x3F38
 CAVE2_ORG = 0x3F38
 CAVE2_END = 0x3FA0  # pie-factory ladder patch lives at $3FA0
-# Unused NOPs after ladder patch ($3FBA–$3FBF)
+# Who-died entries. Pricing line $37E1–$3805 is duo_drop_hammer
+# (insert-coin task NOP'd at $0787). $3806–$380C is the duplicate
+# "(C) 1981" bytes; intro girder table starts at $380D.
 CAVE2B_ORG = 0x3FBA
-CAVE2B_END = 0x3FC0
-# Unused bitmap tail after ladder patch at $3FC0
-CAVE3_ORG = 0x3FC8
+CAVE2B_END = 0x3FC9  # duo_copy4; ex-$3FC0 ladder stub relocated
+CAVE_HAM_ORG = 0x37E1
+CAVE_HAM_END = 0x380D
+CAVE3_ORG = 0x3FC9
 CAVE3_END = 0x4000
 # Attract demo input table + driver (skipped in attract) — death spin cave
 CAVE4_ORG = 0x21D1
@@ -95,6 +109,15 @@ CAVE5_END = 0x073C
 # Attract jump-table modes 5–7 unused — mode-$0D P2 spin tick
 CAVE6_ORG = 0x0752
 CAVE6_END = 0x075C
+# Attract mode-1 demo. Table sends mode 1 to duo_attract_wait.
+CAVE_AIM_ORG = 0x0763
+CAVE_AIM_END = 0x0779
+# 2P start. $0916 is rewritten to JR $0938, so $0918–$0937 is free.
+CAVE_PICK_ORG = 0x0918
+CAVE_PICK_END = 0x0938
+# Three NOPs after JP duo_init. NEG falls into the RET at $127B.
+CAVE_ABS_ORG = 0x1278
+CAVE_ABS_END = 0x127B
 # Dead attract coin-digit tail (includes stock $07A3) — 1UP+2UP draw + press-start HUD
 CAVE_HUD_ORG = 0x07A3
 CAVE_HUD_END = 0x07C3
@@ -113,8 +136,8 @@ LOGO_END = 0x3D6C
 # Climb lim reclaims unused "PUSH" message ($3715–$371B; task NOP'd)
 CAVE8_ORG = 0x36CC
 CAVE8_END = 0x371C
-# After JP at $0A53 — former 1UP body (cutscene helpers)
-CAVE_1UP_ORG = 0x0A56
+# $0A50 green mario; $0A56+ cutscene helpers (1UP entry JP at $0A4D)
+CAVE_1UP_ORG = 0x0A50
 CAVE_1UP_END = 0x0A63
 
 
@@ -122,6 +145,9 @@ CAVE_1UP_END = 0x0A63
 CAVE_RANGES = [
     (CAVE5_ORG, CAVE5_END),
     (CAVE6_ORG, CAVE6_END),
+    (CAVE_AIM_ORG, CAVE_AIM_END),
+    (CAVE_PICK_ORG, CAVE_PICK_END),
+    (CAVE_ABS_ORG, CAVE_ABS_END),
     (CAVE_HUD_ORG, CAVE_HUD_END),
     (CAVE_2P_ORG, CAVE_2P_END),
     (CAVE_HH_ORG, CAVE_HH_END),
@@ -131,6 +157,7 @@ CAVE_RANGES = [
     (CAVE_TM_ORG, CAVE_TM_END),
     (CAVE2_ORG, CAVE2_END),
     (CAVE2B_ORG, CAVE2B_END),
+    (CAVE_HAM_ORG, CAVE_HAM_END),
     (CAVE3_ORG, CAVE3_END),
     (CAVE4_ORG, CAVE4_END),
     (CAVE_EOL_ORG, CAVE_EOL_END),
@@ -201,12 +228,9 @@ def apply_hooks(prog: bytearray, syms: dict[str, int]) -> None:
     duo_init = syms["duo_init"]
     # $19C2: three NOPs -> JP duo_frame
     patch_bytes(prog, 0x19C2, bytes([0xC3, duo_frame & 0xFF, duo_frame >> 8]))
-    # $1275: LD DE / CALL $309F -> JP duo_init + NOPs (preserve $127C death entry)
-    patch_bytes(
-        prog,
-        0x1275,
-        bytes([0xC3, duo_init & 0xFF, duo_init >> 8, 0x00, 0x00, 0x00]),
-    )
+    # $1275: LD DE / CALL $309F -> JP duo_init. $1278–$127A is duo_abs;
+    # $127B RET is its tail. $127C death entry stays.
+    patch_bytes(prog, 0x1275, bytes([0xC3, duo_init & 0xFF, duo_init >> 8]))
     # Jump table: reclaim unused 2P / how-high modes for co-op code
     patch_bytes(prog, 0x0706, bytes([0x37, 0x0A]))  # mode 2 → #0A37
     patch_bytes(prog, 0x0708, bytes([0x37, 0x0A]))  # mode 3 → #0A37
@@ -249,7 +273,7 @@ def apply_hooks(prog: bytearray, syms: dict[str, int]) -> None:
     patch_bytes(prog, 0x0A43, bytes([0x11, 0x00, 0x06]))  # lives (was P1 #0200)
     patch_bytes(prog, 0x0A46, bytes([0xCD, 0x9F, 0x30]))
     patch_bytes(prog, 0x0A49, bytes([0x21, 0x0A, 0x60, 0x34]))  # inc GameMode2
-    patch_bytes(prog, 0x0A4D, bytes([0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))  # pad → fall into 1UP
+    # $0A4D was pad NOPs into $0A53 JP; collapse to one JP and free $0A50–$0A55.
 
     # Task #1 ($05A0): clear P1+P2+combined scores, display all three
     # Combined is 4 BCD bytes ($60B8–$60BB) for 7–8 digit TEAM SCORE.
@@ -374,10 +398,9 @@ def apply_hooks(prog: bytearray, syms: dict[str, int]) -> None:
     patch_bytes(prog, 0x1AAC, arm_call)  # rivet
 
     # Hammer: tag slot owner on grab; latch HAM_OWNER from that slot on smash.
-    ham_hit = syms["duo_ham_hit"]
+    # $2840 stays stock LD (#6350),A — duo_ham_hit was a no-op wrapper.
     grab0 = syms["duo_ham_grab0"]
     grab1 = syms["duo_ham_grab1"]
-    patch_bytes(prog, 0x2840, bytes([0xCD, ham_hit & 0xFF, ham_hit >> 8]))
     # $296A / $296F: LD (IX+n),1 / RET → CALL grab / RET / NOP
     patch_bytes(
         prog,
@@ -389,6 +412,9 @@ def apply_hooks(prog: bytearray, syms: dict[str, int]) -> None:
         0x296F,
         bytes([0xCD, grab1 & 0xFF, grab1 >> 8, 0xC9, 0x00]),
     )
+    # Conveyor mario-ladder sprite stub moved out of $3FC0 (hammer drop cave).
+    ladder_spr = syms["duo_ladder_spr"]
+    patch_bytes(prog, 0x2285, bytes([0xCD, ladder_spr & 0xFF, ladder_spr >> 8]))
 
     # Shared starting lives = 7
     patch_bytes(prog, 0x0210, bytes([0x3E, 0x07]))
@@ -398,6 +424,35 @@ def apply_hooks(prog: bytearray, syms: dict[str, int]) -> None:
     # --- Always co-op: 1 credit, either start button, never alternating 2P ---
     patch_bytes(prog, 0x08DE, bytes([0x00, 0x00, 0x00]))
     patch_bytes(prog, 0x0902, bytes([0xCA, 0x06, 0x09]))
+    # $0916 JP $0938 -> JR, freeing $0918 for duo_pick. $0913 still clears
+    # PlayerTurnB / TwoPlayerGame. Displacement from $0918 to $0938 is $20.
+    patch_bytes(prog, 0x0916, bytes([0x18, 0x20]))
+
+    # Nearest living player. Y sites expect A = player Y. X site expects A
+    # and then CP E (barrel X is in E; HL must be InputState again).
+    # Spawn sites expect A = player X so the following BIT 7,A still works.
+    # Conveyor spawn's HL is the Y-motion table, so reload it after the call.
+    aim_y = syms["duo_aim_y"]
+    aim_x = syms["duo_aim_x"]
+    spawn_x = syms["duo_spawn_x"]
+    call_y = bytes([0xCD, aim_y & 0xFF, aim_y >> 8])
+    call_x = bytes([0xCD, aim_x & 0xFF, aim_x >> 8])
+    call_spawn = bytes([0xCD, spawn_x & 0xFF, spawn_x >> 8])
+    for addr in (0x217F, 0x32EA, 0x3363):
+        patch_bytes(prog, addr, call_y)
+    # #2194 LD HL,InputState / #2197 LD A,(Mario+3) / #219A CP E
+    patch_bytes(prog, 0x2194, call_x + bytes([0x21, 0x10, 0x60, 0xBB]))
+    # #20A6 JP NZ,#20B5 -> JR NZ (frees one byte) so the edge test can
+    # CALL aim_y, keep barrel Y-16 in A, and CP the chosen player's Y.
+    # #20B2 JP NC,#20C3 stays.
+    patch_bytes(
+        prog,
+        0x20A6,
+        bytes([0x20, 0x0D]) + call_y + bytes([0x47, 0xDD, 0x7E, 0x05, 0xD6, 0x16, 0xB8]),
+    )
+    patch_bytes(prog, 0x34BF, call_spawn)
+    # #3487 LD HL,#3AAC / LD A / BIT 7,A -> call, then restore the table.
+    patch_bytes(prog, 0x3487, call_spawn + bytes([0x21, 0xAC, 0x3A, 0xCB, 0x7F]))
 
     # Attract only: HS table ↔ title (demo still skipped). No gameplay impact.
     # 0:#0779 HS  1:dwell  2:#07C3 clear  3:#07CB title  4:#084B wait→0
@@ -419,9 +474,17 @@ def apply_hooks(prog: bytearray, syms: dict[str, int]) -> None:
     # $1977 CALL #21EE → NOPs (demo driver reclaimed for co-op cave)
     patch_bytes(prog, 0x1977, bytes([0x00, 0x00, 0x00]))
 
-    # 1UP routine → always draw 1UP + 2UP (stock #09EE reclaimed by co-op)
+    # 1UP routine → always draw 1UP + 2UP (stock #09EE reclaimed by co-op).
+    # Entry at $0A4D (frees $0A50–$0A55 for duo_green_mario). Retarget stock
+    # callers that used $0A53.
     draw_ups = syms["duo_draw_1up2up"]
-    patch_bytes(prog, 0x0A53, bytes([0xC3, draw_ups & 0xFF, draw_ups >> 8]))
+    draw_jp = bytes([0xC3, draw_ups & 0xFF, draw_ups >> 8])
+    patch_bytes(prog, 0x0A4D, draw_jp)
+    for addr in (0x01F1, 0x0798):
+        if prog[addr] == 0xCD or prog[addr] == 0xC3:
+            patch_bytes(prog, addr + 1, bytes([0x4D, 0x0A]))
+        else:
+            raise SystemExit(f"ERROR: unexpected opcode at ${addr:04X} for 1UP retarget")
 
     # Title: draw HUD in place of TM (3 free bytes). Must not JP from $082C —
     # that overwrites the palette-flash stub at $082D (LD A,(#638B)).
@@ -479,11 +542,11 @@ def apply_hooks(prog: bytearray, syms: dict[str, int]) -> None:
     patch_bytes(prog, 0x365D, bytes([PRESS_START_ORG & 0xFF, PRESS_START_ORG >> 8]))
     patch_bytes(prog, 0x365F, bytes([PRESS_START_ORG & 0xFF, PRESS_START_ORG >> 8]))
     # $37D4 "INSERT COIN" (11) — keep
-    # Skip "PLAYER/CO-OP … COIN" pricing line + coin-count digits on insert-coin attract
+    # Skip "PLAYER … COIN" pricing line + coin-count digits on insert-coin attract.
+    # The string itself is duo_drop_hammer. Point msg $1C at INSERT COIN.
     patch_bytes(prog, 0x0787, bytes([0x00, 0x00, 0x00, 0x00]))  # was INC E / CALL #309F
+    patch_bytes(prog, 0x3683, bytes([0xD2, 0x37]))
     # $07A3+ is duo_draw_1up2up / duo_ps_clear (reclaimed coin-digit tail)
-    # $37E5 "PLAYER" (6) within "  PLAYER    COIN" — unused now; leave or blank
-    patch_bytes(prog, 0x37E5, encode_msg("CO-OP "))
 
 def write_chips(prog: bytes, out_dir: Path) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -495,21 +558,61 @@ def write_chips(prog: bytes, out_dir: Path) -> list[Path]:
     return paths
 
 
+def patch_p2_green_palette(c2j: bytes, c2k: bytes) -> tuple[bytes, bytes]:
+    """Clone Mario sprite pens into P2's attribute with green clothes.
+
+    Per https://www.donkeykonghacks.net/page_hacking5.html Jumpman clothes
+    sit on the third pen of sprite group $02 (PROM offsets $0A/$4A/$8A/$CA).
+    We leave that red for P1 and build the same 4-pen group at P2_SPRITE_COLOR
+    with clothes = c-2j $0E / c-2k $0B (guide green).
+    """
+    if len(c2j) != 256 or len(c2k) != 256:
+        raise SystemExit(f"ERROR: color PROM size j={len(c2j)} k={len(c2k)}, expected 256")
+    j = bytearray(c2j)
+    k = bytearray(c2k)
+    src0 = MARIO_SPRITE_COLOR * 4
+    dst0 = P2_SPRITE_COLOR * 4
+    for bank in (0x00, 0x40, 0x80, 0xC0):
+        for pen in range(4):
+            j[bank + dst0 + pen] = j[bank + src0 + pen]
+            k[bank + dst0 + pen] = k[bank + src0 + pen]
+        # Clothes pen (relative +2) → guide green
+        j[bank + dst0 + 2] = P2_GREEN_J
+        k[bank + dst0 + 2] = P2_GREEN_K
+    return bytes(j), bytes(k)
+
+
+def load_other_roms(src_zip: Path) -> dict[str, bytes]:
+    """Stock non-program ROMs from US set 1, with P2-green color PROMs."""
+    with zipfile.ZipFile(src_zip) as zin:
+        names = {n.lower().split("/")[-1]: n for n in zin.namelist()}
+        out: dict[str, bytes] = {}
+        for name in OTHER_ROM_NAMES:
+            key = name.lower()
+            if key not in names:
+                raise SystemExit(f"ERROR: {name} missing from source zip (need full US set 1)")
+            out[key] = zin.read(names[key])
+    j, k = patch_p2_green_palette(out["c-2j.bpr"], out["c-2k.bpr"])
+    out["c-2j.bpr"] = j
+    out["c-2k.bpr"] = k
+    return out
+
+
 def write_zip(src_zip: Path, chip_dir: Path, dest_zip: Path) -> None:
     dest_zip.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(src_zip) as zin, zipfile.ZipFile(dest_zip, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+    others = load_other_roms(src_zip)
+    with zipfile.ZipFile(dest_zip, "w", compression=zipfile.ZIP_DEFLATED) as zout:
         chip_map = {c.lower(): (chip_dir / c).read_bytes() for c, _ in CHIPS}
         written = set()
-        for name in zin.namelist():
-            low = name.lower().split("/")[-1]
-            if low in chip_map:
-                zout.writestr(low, chip_map[low])
-                written.add(low)
-            else:
-                zout.writestr(low, zin.read(name))
-        for low, data in chip_map.items():
-            if low not in written:
-                zout.writestr(low, data)
+        for low, data in {**others, **chip_map}.items():
+            zout.writestr(low, data)
+            written.add(low)
+        # Keep any unexpected extra files from the source zip
+        with zipfile.ZipFile(src_zip) as zin:
+            for name in zin.namelist():
+                low = name.lower().split("/")[-1]
+                if low not in written:
+                    zout.writestr(low, zin.read(name))
 
 
 def rom_crcs(rom_zip: Path) -> dict[str, str]:
@@ -524,11 +627,12 @@ def rom_crcs(rom_zip: Path) -> dict[str, str]:
 
 
 def write_arcade_release(src_zip: Path, chip_dir: Path, dest_zip: Path) -> None:
-    """Full US-set-1 arcade package: patched program EPROMs + stock PROMs.
+    """Full US-set-1 arcade package: patched program EPROMs + Duo color PROMs.
 
     Layout (PCB / burner friendly):
-      eprom-2532/   — four program chips to burn (only these change)
-      prom-stock/   — graphics / sound / color PROMs (unchanged from original)
+      eprom-2532/   — four program chips to burn
+      prom-color/   — c-2j.bpr / c-2k.bpr (P2 green clothes)
+      prom-stock/   — other graphics / sound PROMs (unchanged)
       dkong/        — flat complete set
       dkong.zip     — complete set for MAME or board dumps
       BURN.txt      — socket map
@@ -538,7 +642,6 @@ def write_arcade_release(src_zip: Path, chip_dir: Path, dest_zip: Path) -> None:
 HARDWARE
   Target: stock Nintendo Donkey Kong PCB (2-board or 4-board CPU).
   Cabinet: upright with two 4-way sticks + jump (IN0 = P1, IN1 = P2).
-  Only replace the four program EPROMs. Leave all PROMs as stock.
 
 BURN THESE (2532 / compatible) — folder eprom-2532/
   c_5et_g.bin   CPU $0000-$0FFF   socket 5E (2-board) / 5F (4-board)
@@ -546,8 +649,14 @@ BURN THESE (2532 / compatible) — folder eprom-2532/
   c_5bt_g.bin   CPU $2000-$2FFF   socket 5B (2-board) / 5H (4-board)
   c_5at_g.bin   CPU $3000-$3FFF   socket 5A (2-board) / 5K (4-board)
 
+BURN THESE (color PROMs, P2 green clothes) — folder prom-color/
+  c-2j.bpr
+  c-2k.bpr
+  (Mario/P1 stays red; P2 uses sprite attr $0D with guide green $0E/$0B.
+   Leave attr $0F black — it covers the girders above Kong's ladder.)
+
 DO NOT BURN (stock, included for a complete set) — folder prom-stock/
-  c-2j.bpr  c-2k.bpr  v-5e.bpr
+  v-5e.bpr
   l_4m_b.bin  l_4n_b.bin  l_4r_b.bin  l_4s_b.bin
   s_3i_b.bin  s_3j_b.bin
   v_3pt.bin  v_5h_b.bin
@@ -559,11 +668,9 @@ MAME / MiSTer
 Controls: one credit, either start — both players always active.
 """
     dest_zip.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(src_zip) as zin, zipfile.ZipFile(
-        dest_zip, "w", compression=zipfile.ZIP_DEFLATED
-    ) as zout:
+    others = load_other_roms(src_zip)
+    with zipfile.ZipFile(dest_zip, "w", compression=zipfile.ZIP_DEFLATED) as zout:
         zout.writestr("BURN.txt", burn_txt)
-        names = {n.lower().split("/")[-1]: n for n in zin.namelist()}
         for chip, _ in CHIPS:
             data = (chip_dir / chip).read_bytes()
             if len(data) != 4096:
@@ -572,17 +679,18 @@ Controls: one credit, either start — both players always active.
             zout.writestr(f"dkong/{chip}", data)
         for name in OTHER_ROM_NAMES:
             key = name.lower()
-            if key not in names:
-                raise SystemExit(f"ERROR: {name} missing from source zip (need full US set 1)")
-            data = zin.read(names[key])
-            zout.writestr(f"prom-stock/{name}", data)
+            data = others[key]
+            if key in ("c-2j.bpr", "c-2k.bpr"):
+                zout.writestr(f"prom-color/{name}", data)
+            else:
+                zout.writestr(f"prom-stock/{name}", data)
             zout.writestr(f"dkong/{name}", data)
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as inner:
             for chip, _ in CHIPS:
                 inner.writestr(chip, (chip_dir / chip).read_bytes())
             for name in OTHER_ROM_NAMES:
-                inner.writestr(name, zin.read(names[name.lower()]))
+                inner.writestr(name, others[name.lower()])
         zout.writestr("dkong.zip", buf.getvalue())
 
 
@@ -936,9 +1044,17 @@ def build() -> int:
     total = sum(len(d) for _, d in segments)
     print(f"assembled Duo DK ({total} bytes, {len(segments)} segment(s))")
     patched = bytearray(original)
+    covered: list[tuple[int, int]] = []
     for start, data in segments:
         end = start + len(data)
         print(f"  ${start:04X}-${end:04X} ({len(data)} bytes)")
+        for prev_lo, prev_hi in covered:
+            if start < prev_hi and end > prev_lo:
+                raise SystemExit(
+                    f"ERROR: segment ${start:04X}-${end:04X} overlaps "
+                    f"${prev_lo:04X}-${prev_hi:04X}"
+                )
+        covered.append((start, end))
         for addr in range(start, end):
             if not any(lo <= addr < hi for lo, hi in CAVE_RANGES):
                 raise SystemExit(

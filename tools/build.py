@@ -243,12 +243,6 @@ def apply_hooks(prog: bytearray, syms: dict[str, int]) -> None:
     duo_init = syms["duo_init"]
     # $19C2: three NOPs -> JP duo_frame
     patch_bytes(prog, 0x19C2, bytes([0xC3, duo_frame & 0xFF, duo_frame >> 8]))
-    # TEMP: P1 does not die to hostiles or falls. P2 still does, in the P2 pass.
-    # Remove this block to restore P1.
-    assert prog[0x19A1:0x19A7] == bytes([0xCD, 0x85, 0x2A, 0xCD, 0x46, 0x1F])
-    assert prog[0x19B3:0x19B6] == bytes([0xCD, 0x08, 0x28])
-    patch_bytes(prog, 0x19A1, bytes([0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
-    patch_bytes(prog, 0x19B3, bytes([0x00, 0x00, 0x00]))
     # $1275: LD DE / CALL $309F -> JP duo_init. $1278–$127A is duo_abs;
     # $127B RET is its tail. $127C death entry stays.
     patch_bytes(prog, 0x1275, bytes([0xC3, duo_init & 0xFF, duo_init >> 8]))

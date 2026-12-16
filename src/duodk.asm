@@ -5,6 +5,7 @@
 ;   $1344–$1395  unused 2P GO (mode $0F) + former mode-$10 slot
 ;   $1396–$13C9  spawn + mode $10 bridge (always → mode $14)
 ;   $1E57–$1E8B  end-of-level (Y finish + rivet SCR_OWNER)
+;   $0315–$034F  duo_climb_gate (ex 1UP/2UP flasher; call at $02C7 NOP'd)
 ;   $3715–$371B  duo_climb_lim (ex-"PUSH" message; task NOP'd)
 ;   $0752–$075B  mode-$0D P2 spin tick (attract table modes 5–7)
 ;   $0763–$0778  nearest living player (ex attract mode-1 demo)
@@ -123,13 +124,9 @@ duo_abs:
         ret     nc
         neg
 
-; After level-draw checksum (#2441): one-shot how-high arm.
-; Level draw already wrote stage BGM into $6089; stock $608B=$03 is burned
-; by NMIs before the sound CPU latches $02, then BGM replaces it (silence).
-; Arm once here with $608B=$80 — long enough to start the tune during the
-; mode-$0B dwell, short enough that $6089 BGM resumes before a restart.
-; Do NOT re-arm every frame (that caused triple play). Mode $0B stays #123C.
-; Free hole after PRESS START ($3CF0–$3CFD); logo starts $3D08.
+; How-high tune only. Screen is skipped. Checksum #2441, then $608A=$02
+; with $608B=$80 so the tune starts during the mode-$0B dwell and stage
+; music takes over after. Do not re-arm every frame.
         org     $3CFE
 duo_hh_arm:
         call    $2441
@@ -137,7 +134,7 @@ duo_hh_arm:
         ld      ($608A),hl
         ret
 
-; ---------- how-high reclaim: P2 pass (JR targets stay local) ----------
+; ---------- how-high screen reclaimed: P2 pass (JR targets stay local) ----------
         org     $0BDA
 
 duo_p1_alive:
@@ -369,7 +366,8 @@ duo_mode10:
         ld      (GameMode2),a
         ret
 
-; A = SCR_OWNER. Face Pauline, hide P2, enter mode $16.
+; A = SCR_OWNER. Snap Mario's tile, hide P2, enter mode $16.
+; Rivets face Pauline later, from the ending at $180F.
 duo_eol_own:
         jp      duo_eol_own_ex
 duo_eol_go:
@@ -421,7 +419,7 @@ duo_eol_p2_win:
         call    duo_copy4
         jp      duo_eol_p2_a
 
-; ---------- cave8 free — face Pauline ----------
+; ---------- cave8 — Mario faces center when a board is cleared ----------
         org     $3704
 duo_eol_p2_a:
         ld      a,$01
@@ -433,13 +431,131 @@ duo_eol_own_ex:
         ld      (MarioSprite+1),a
         jp      duo_eol_go
 
-; Pie-factory climb-limit tail (called from #1D76). Reclaims unused
-; "PUSH" message at $3715 (task #030C NOP'd at $08C1).
+; Rivet clear only. $180F jumps here; A is not live. $6203 is the winner's
+; X (duo_copy4 already stored P2). Bit 7 set = right half. Head $10/$90,
+; ending pose $13/$93, then back to the stock timer at $1814.
+; #34CF AND #06 only reads spawn offsets 0,2,4,6.
+        org     $3ACC
+duo_face_win2:
+        ld      a,(Mario+3)
+        cpl
+        and     $80
+        jr      duo_face_win3
+
+        org     $3ADC
+duo_face_win3:
+        or      $10
+        ld      ($6901),a
+        jp      duo_face_body
+
+; Broken-ladder ceiling compare. A = ladder top ($621C). Carry if Mario
+; is still below the top. "PUSH" message ($3715); task NOP'd at $08C1.
         org     $3715
 duo_climb_lim:
         sub     $13
         ld      hl,$6205
         cp      (hl)
+        ret
+
+; Pie-factory retractable ladders ($6280 / $6288). All the way up (status 0)
+; climbs the whole ladder. Any other position uses the broken-ladder ceiling
+; ($621C-$13), about halfway from the bottom. 1UP/2UP flasher reclaimed.
+; Carry set = do not climb. Carry clear = caller falls into #1D8A.
+        org     $0315
+duo_climb_gate:
+        ld      a,($6227)
+        cp      $02
+        jr      nz,duo_cg_stock
+        ld      a,($6203)
+        or      $03
+        res     2,a
+        cp      $23
+        jr      z,duo_cg_left
+        cp      $DB
+        jr      nz,duo_cg_stock
+        ld      a,($6288)
+        jr      duo_cg_st
+duo_cg_left:
+        ld      a,($6280)
+duo_cg_st:
+        or      a
+        jr      nz,duo_cg_clamp
+duo_cg_allow:
+        and     a
+        ret
+duo_cg_stock:
+        ld      a,($621A)
+        and     a
+        jr      z,duo_cg_allow
+duo_cg_clamp:
+        ld      a,($621C)
+        call    duo_climb_lim
+        jr      c,duo_cg_allow
+duo_cg_block:
+        scf
+        ret
+
+; Freed by the climb-gate fall-throughs. Body tile, then the stock
+; rivet-ending timer at $1814.
+        org     $0348
+duo_face_body:
+        xor     $03
+        ld      ($6905),a
+        jp      $1814
+
+; Rivets: Pauline faces the living player closer to the top (smaller Y).
+; Tie goes to P2. Replaces stock $04BE–$0513 (help writer at $0514 stays).
+; C is the girl timer, DE is $20. Bit 6 of C clear skips the HELP text.
+        org     $04BE
+duo_rivet_face:
+        ld      a,$10
+        ld      hl,$7623
+        call    $0514
+        ld      hl,$7583
+        call    $0514
+        call    duo_pauline_x
+        cp      $80
+        sbc     a,a
+        and     $80
+        ld      b,a
+        bit     6,c
+        jr      z,duo_face_spr
+        ld      hl,$7583
+        ld      a,$EF
+        bit     7,b
+        jr      z,duo_face_help
+        ld      hl,$7623
+        ld      a,$DF
+duo_face_help:
+        call    $0514
+duo_face_spr:
+        ld      hl,$6901
+        ld      a,(hl)
+        and     $7F
+        or      b
+        ld      (hl),a
+        ld      l,$05
+        ld      a,(hl)
+        and     $7F
+        or      b
+        ld      (hl),a
+        jp      $04AC
+
+; A = X of the player closer to the top. Preserves BC, DE.
+duo_pauline_x:
+        ld      a,(P2_STATE)
+        or      a
+        jr      z,duo_px_p1
+        ld      hl,P2_STATE+5
+        ld      a,(Mario+5)
+        cp      (hl)
+        jr      c,duo_px_p1
+        dec     l
+        dec     l
+        ld      a,(hl)
+        ret
+duo_px_p1:
+        ld      a,(Mario+3)
         ret
 
 ; ---------- full DUO KONG logo $3D08–$3D6B; stock init table $3D9C ----------

@@ -37,14 +37,14 @@
 	<rom index="1"></rom>
 	<rom index="0" zip="DuoDK.zip">
 		<!-- Main CPU 32k -->
-		<part crc="015f247c" name="c_5et_g.bin"></part>
-		<part crc="92a19175" name="c_5ct_g.bin"></part>
+		<part crc="ec90afff" name="c_5et_g.bin"></part>
+		<part crc="432fb8bd" name="c_5ct_g.bin"></part>
 		<part crc="f9dc8de9" name="c_5bt_g.bin"></part>
-		<part crc="686112e0" name="c_5at_g.bin"></part>
-		<part crc="015f247c" name="c_5et_g.bin"></part>
-		<part crc="92a19175" name="c_5ct_g.bin"></part>
+		<part crc="f09e7cc3" name="c_5at_g.bin"></part>
+		<part crc="ec90afff" name="c_5et_g.bin"></part>
+		<part crc="432fb8bd" name="c_5ct_g.bin"></part>
 		<part crc="f9dc8de9" name="c_5bt_g.bin"></part>
-		<part crc="686112e0" name="c_5at_g.bin"></part>
+		<part crc="f09e7cc3" name="c_5at_g.bin"></part>
 		<!-- GFX1 8k -->
 		<part crc="15e9c5e9" name="v_3pt.bin"></part>
 		<part crc="15e9c5e9" name="v_3pt.bin"></part>

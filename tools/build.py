@@ -123,8 +123,8 @@ CAVE_HUD_ORG = 0x07A3
 CAVE_HUD_END = 0x07C3
 # How-high meters reclaimed: shared "PRESS START" string (msgs 9/A)
 PRESS_START_ORG = 0x3CF0
-PRESS_START_END = 0x3CFE  # 14 bytes; stub follows
-# Post-draw how-high arm (via CALL from $0D62) — before logo at $3D08
+PRESS_START_END = 0x3CFE  # 14 bytes; tune stub follows
+# How-high tune after level draw (CALL from $0D62). Logo starts $3D08.
 CAVE_HHMUS_ORG = 0x3CFE
 CAVE_HHMUS_END = 0x3D08
 # Full DUO KONG logo $3D08–$3D6B; stock level-init table stays at $3D9C
@@ -139,6 +139,17 @@ CAVE8_END = 0x371C
 # $0A50 green mario; $0A56+ cutscene helpers (1UP entry JP at $0A4D)
 CAVE_1UP_ORG = 0x0A50
 CAVE_1UP_END = 0x0A63
+# 1UP/2UP flasher. Both labels stay drawn; the call at $02C7 is NOP'd.
+CAVE_FLASH_ORG = 0x0315
+CAVE_FLASH_END = 0x0350
+# Rivet Pauline facing ($04BE–$0513). Help writer at $0514 stays.
+CAVE_FACE_ORG = 0x04BE
+CAVE_FACE_END = 0x0514
+# Fireball spawn pads. #34CF AND #06 only uses offsets 0,2,4,6.
+CAVE_FBR_ORG = 0x3ACC
+CAVE_FBR_END = 0x3AD4
+CAVE_FBL_ORG = 0x3ADC
+CAVE_FBL_END = 0x3AE4
 
 
 # Allowed injection ranges (segment start may merge adjacent orgs)
@@ -152,6 +163,10 @@ CAVE_RANGES = [
     (CAVE_2P_ORG, CAVE_2P_END),
     (CAVE_HH_ORG, CAVE_HH_END),
     (CAVE_1UP_ORG, CAVE_1UP_END),
+    (CAVE_FLASH_ORG, CAVE_FLASH_END),
+    (CAVE_FACE_ORG, CAVE_FACE_END),
+    (CAVE_FBR_ORG, CAVE_FBR_END),
+    (CAVE_FBL_ORG, CAVE_FBL_END),
     (CAVE_GO1_ORG, CAVE_GO1_END),
     (CAVE_GO2_ORG, CAVE_GO2_END),
     (CAVE_TM_ORG, CAVE_TM_END),
@@ -228,6 +243,12 @@ def apply_hooks(prog: bytearray, syms: dict[str, int]) -> None:
     duo_init = syms["duo_init"]
     # $19C2: three NOPs -> JP duo_frame
     patch_bytes(prog, 0x19C2, bytes([0xC3, duo_frame & 0xFF, duo_frame >> 8]))
+    # TEMP: P1 does not die to hostiles or falls. P2 still does, in the P2 pass.
+    # Remove this block to restore P1.
+    assert prog[0x19A1:0x19A7] == bytes([0xCD, 0x85, 0x2A, 0xCD, 0x46, 0x1F])
+    assert prog[0x19B3:0x19B6] == bytes([0xCD, 0x08, 0x28])
+    patch_bytes(prog, 0x19A1, bytes([0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
+    patch_bytes(prog, 0x19B3, bytes([0x00, 0x00, 0x00]))
     # $1275: LD DE / CALL $309F -> JP duo_init. $1278–$127A is duo_abs;
     # $127B RET is its tail. $127C death entry stays.
     patch_bytes(prog, 0x1275, bytes([0xC3, duo_init & 0xFF, duo_init >> 8]))
@@ -239,15 +260,13 @@ def apply_hooks(prog: bytearray, syms: dict[str, int]) -> None:
     # execute #0C91 while GameMode2==8 — that INC would hit unused mode 9 ($0000).
     skip_hh = syms["duo_skip_howhigh"]
     patch_bytes(prog, 0x0712, bytes([skip_hh & 0xFF, skip_hh >> 8]))
-    # Mode $0B: stock #123C (mario init + WaitTimerMSB dwell). How-high is
-    # armed once at end of level draw — see $0D62 / duo_hh_arm.
+    # Mode $0B: stock #123C. How-high tune is armed once at end of level draw.
     # Mode $0D: wrap #127C so P2 corpse keeps spinning during Mario death.
     death_tick = syms["duo_death_tick"]
     patch_bytes(prog, 0x071C, bytes([death_tick & 0xFF, death_tick >> 8]))
-    # Level-draw dwell immediate: $40 → $A0 so how-high is audible before play.
-    # (Must patch $0D69, not $0D68 — $0D68 is the LD (HL),n opcode.)
+    # $40 → $A0 so the tune is heard before play. Patch the immediate only.
     patch_byte(prog, 0x0D69, 0xA0)
-    # CALL #2441 → CALL duo_hh_arm (checksum, then MUS_HOWHIGH $02 / dwell $80)
+    # CALL #2441 → CALL duo_hh_arm (checksum, then how-high tune).
     hh_arm = syms["duo_hh_arm"]
     patch_bytes(prog, 0x0D62, bytes([0xCD, hh_arm & 0xFF, hh_arm >> 8]))
     patch_bytes(prog, 0x0720, bytes([0x1E, 0x14]))  # mode $0F → #141E (HS setup)
@@ -354,30 +373,39 @@ def apply_hooks(prog: bytearray, syms: dict[str, int]) -> None:
     for addr in (0x2746, 0x2768, 0x2784, 0x29E9, 0x2A90):
         patch_bytes(prog, addr, bytes([0x23, 0x62]))
 
-    # --- Cement factory P2 climb fix ---
-    # Stock #1D76 clamps climb when $621A is set (broken / retractable ladders).
-    # #2207 clears $621A only for the Mario slot during the P1 main loop — P2
-    # pass never runs it — so P2 stays clamped on pie-factory retractables.
-    # Skip the Y clamp on pie factory (screen $02). Mode 6/7 stay stock so the
-    # kong-climb intro + scary music still run; climb tail at $3715 (ex-"PUSH").
-    climb_lim = syms["duo_climb_lim"]
+    # Pie-factory retractables: #1D76 used to skip the broken-ladder ceiling
+    # on screen $02, so either player could climb in every ladder position.
+    # duo_climb_gate allows the climb only while that ladder is all the way
+    # up (status 0). Other screens keep the stock ceiling. Carry = do not move.
+    climb_gate = syms["duo_climb_gate"]
+    assert prog[0x1D76:0x1D8A] == bytes(
+        [
+            0x3A, 0x1A, 0x62,
+            0xA7,
+            0xCA, 0x8A, 0x1D,
+            0x32, 0x19, 0x62,
+            0x3A, 0x1C, 0x62,
+            0xD6, 0x13,
+            0x21, 0x05, 0x62,
+            0xBE,
+            0xD0,
+        ]
+    )
     patch_bytes(
         prog,
         0x1D76,
         bytes(
             [
-                0x3A, 0x1A, 0x62,  # ld a,($621A)
-                0xA7,  # and a
-                0x28, 0x0E,  # jr z,$1D8A
-                0x3A, 0x27, 0x62,  # ld a,($6227)
-                0xFE, 0x02,  # cp $02
-                0x28, 0x07,  # jr z,$1D8A
-                0x3A, 0x1C, 0x62,  # ld a,($621C)
-                0xCD, climb_lim & 0xFF, climb_lim >> 8,  # call duo_climb_lim
-                0xD0,  # ret nc
+                0xCD, climb_gate & 0xFF, climb_gate >> 8,
+                0xD8,  # ret c
+                0xC3, 0x8A, 0x1D,  # jp $1D8A
             ]
-        ),
+        )
+        + bytes(13),
     )
+    # Both players are always in. Don't blank 1UP / 2UP (flasher body is the gate).
+    assert prog[0x02C7:0x02CA] == bytes([0xCD, 0x15, 0x03])
+    patch_bytes(prog, 0x02C7, bytes([0x00, 0x00, 0x00]))
 
     # Score RAM: $055F / $0538 use SCR_OWNER ($626B) instead of PlayerTurnA.
     # Earn sites latch SCR_OWNER; awards then credit the earner regardless of pass.
@@ -396,6 +424,16 @@ def apply_hooks(prog: bytearray, syms: dict[str, int]) -> None:
     patch_bytes(prog, 0x1A03, arm_call)  # prize pickup
     patch_bytes(prog, 0x1C2C, arm_call)  # jump over item
     patch_bytes(prog, 0x1AAC, arm_call)  # rivet
+
+    # Rivet ending step 0 forces the girl body to $13 (face right).
+    # Face her toward the winner, then the stock timer at $1814 still runs.
+    face = syms["duo_face_win2"]
+    assert prog[0x180F:0x1814] == bytes([0x21, 0x05, 0x69, 0x36, 0x13])
+    patch_bytes(
+        prog,
+        0x180F,
+        bytes([0xC3, face & 0xFF, face >> 8, 0x00, 0x00]),
+    )
 
     # Hammer: tag slot owner on grab; latch HAM_OWNER from that slot on smash.
     # $2840 stays stock LD (#6350),A — duo_ham_hit was a no-op wrapper.
@@ -535,7 +573,7 @@ def apply_hooks(prog: bytearray, syms: dict[str, int]) -> None:
     # $36B4 was "HIGH SCORE" (10) — middle label for combined total
     patch_bytes(prog, 0x36B4, encode_msg("TEAM SCORE"))
     # Msgs 9/A → shared PRESS START at INSERT COIN VRAM ($76A7).
-    # 14 bytes leaves $3CFE–$3D07 for duo_hh_arm.
+    # 14 bytes; $3CFE–$3D07 is duo_hh_arm.
     press = bytes([0xA7, 0x76]) + encode_msg("PRESS START") + bytes([0x3F])
     assert len(press) == PRESS_START_END - PRESS_START_ORG
     patch_bytes(prog, PRESS_START_ORG, press)
